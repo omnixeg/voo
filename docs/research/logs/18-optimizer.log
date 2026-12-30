@@ -1,8 +1,0 @@
-[claude-code:unrecognized_model] {"model":"m365/claude-sonnet","query_source":"web_fetch_apply"}
-Both WebSearch and WebFetch are failing, so I can't gather current sources for 18-optimizer.md yet. The searches returned a 500 "Copilot token not found" error from your gateway at 127.0.0.1:4141. The fetch then returned a 429 saying the priority access to this model is used up until 2026-12-31T00:00Z, which is 01:00 local time.
-
-The 429 message suggested switching to another model. I haven't done that, because it wasn't part of your request and it restarts the conversation on a different model. I also won't write the file from memory, since your rules say to use live sources and to mark anything unverified.
-
-You can either:
-- Tell me to switch models, and I'll continue with the same research task.
-- Fix the gateway token or wait for the reset after 01:00 local, then tell me to retry.

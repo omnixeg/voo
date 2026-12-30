@@ -1,0 +1,35 @@
+{
+  "subagents": {
+    "voo-compiler-agent": {
+      "file": ".claude/agents/voo-compiler-agent.md",
+      "permission_mode": "readOnly",
+      "tools": ["WebSearch", "WebFetch", "Read", "Write", "Shell"]
+    },
+    "voo-language-design-agent": {
+      "file": ".claude/agents/voo-language-design-agent.md",
+      "permission_mode": "readOnly",
+      "tools": ["WebSearch", "WebFetch", "Read", "Write"]
+    },
+    "voo-research-agent": {
+      "file": ".claude/agents/voo-research-agent.md",
+      "permission_mode": "readOnly",
+      "tools": ["WebSearch", "WebFetch", "Read", "Write"]
+    },
+    "voo-testing-agent": {
+      "file": ".claude/agents/voo-testing-agent.md",
+      "permission_mode": "readOnly",
+      "tools": ["WebSearch", "WebFetch", "Read", "Write", "Shell"]
+    },
+    "voo-codegen-agent": {
+      "file": ".claude/agents/voo-codegen-agent.md",
+      "permission_mode": "readOnly",
+      "tools": ["WebSearch", "WebFetch", "Read", "Write", "Shell"]
+    }
+  },
+  "default_model": "sonnet",
+  "collaboration": {
+    "fan_out_enabled": true,
+    "coordinate_through": "git",
+    "state_file": ".claude/collaboration-state.json"
+  }
+}
