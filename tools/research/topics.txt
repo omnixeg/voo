@@ -1,0 +1,24 @@
+01-baselines|Baseline systems to beat|Current state of Polars, DuckDB, DataFusion, ClickHouse, pandas, Arrow compute, data.table: published benchmark numbers, architecture reasons they are fast, and the realistic headroom left.
+02-columnar-formats|Columnar memory and file formats|Arrow, Parquet, Lance, Vortex, ORC: layout, zero-copy, encodings, compression, what Voo native memory layout should be.
+03-sorting|Sorting algorithms|Radix, pdqsort, ips4o, vqsort and SIMD sorts, GPU sorts, sorting strings and multi-key: fastest known approaches and their numbers.
+04-aggregation|Group-by and aggregation engines|Hash vs sort aggregation, vectorized execution, morsel-driven parallelism, cache-conscious design, high-cardinality handling.
+05-correlation-stats|Correlation and statistics kernels|Numerically stable streaming correlation/covariance (Welford), rolling windows, approximate sketches (HLL, t-digest), SIMD-friendly stats kernels.
+06-simd|SIMD and portable vectorization|AVX2/AVX-512, NEON, SVE, WASM SIMD, Rust std::simd, runtime dispatch, autovectorization limits.
+07-gpu|GPU and accelerators|cuDF/RAPIDS, WebGPU, Metal, Vulkan compute; when GPU beats CPU for data work; transfer costs; portability.
+08-backends|Compiler backends|LLVM, Cranelift, MLIR, QBE, WASM-first, JIT and query compilation; compile time vs runtime speed; binary size.
+09-wasm-universal|WASM and WASI as universal target|WASI 0.3, Component Model, startup time, size, perf vs native, SIMD/threads support across runtimes and browsers.
+10-interop-ffi|Cross-language interoperability|C ABI, Arrow C Data/Stream Interface, ADBC, WIT/component bindings, PyO3, N-API, cbindgen, auto-generated bindings for many languages.
+11-lang-design|Language design for data work|Array languages (APL, K, BQN, Q), dataframe DSLs, SQL-in-language, type systems, nulls, units; syntax candidates.
+12-memory-runtime|Memory model and runtime|No-GC designs, arenas/regions, ownership, tiny runtime footprint, allocator choices, out-of-core spill.
+13-footprint|Lightweight footprint|Binary size, startup time, no_std/embedded, static linking, edge devices; measured numbers for comparable tools.
+14-agent-native|AI-agent-native language design|LLM-friendly syntax, token efficiency, structured machine-readable diagnostics, MCP/tool integration, grammar-constrained decoding, self-correcting compile loops.
+15-tiny-llm|Tiny LLMs and on-device inference|SLMs, quantization, GGUF/ONNX, inference kernels; how a data language could host or call small models; realistic use cases.
+16-post-quantum|Post-quantum cryptography|NIST ML-KEM, ML-DSA, SLH-DSA status; library support (Rust, WASM); performance cost; sensible uses in a data language (signed datasets, encrypted transport).
+17-streaming|Streaming and incremental computation|Dataflow, differential dataflow, incremental views, windowing, exactly-once; what to build in vs leave to libraries.
+18-optimizer|Query planning and optimization|Lazy evaluation, logical/physical plans, cost-based optimization, predicate and projection pushdown, fusion, adaptive execution.
+19-benchmarking|Benchmark methodology|TPC-H, TPC-DS, ClickBench, H2O db-benchmark; reproducibility; pitfalls; Colab CPU/GPU limits; concrete Voo benchmark suite proposal.
+20-tooling|Tooling and ecosystem|Package manager, LSP, tree-sitter grammar, REPL, Jupyter kernel, formatter, docs, distribution via WASM/npm/pip/cargo.
+21-distributed|Scale-out and distribution|Arrow Flight, Ray, Spark, DataFusion Ballista, single-node-first strategy; when scale-out matters.
+22-prior-art|Prior art in new languages|Mojo, Roc, Zig, Gleam, Julia, Futhark, Halide, Bend/HVM, Carbon: what each got right or wrong, adoption lessons.
+23-numerics-semantics|Numerics and data semantics|Float determinism, decimals, null/missing semantics, time series and timezones, strings and Unicode, categorical data.
+24-security-licensing|Security, sandboxing and licensing|Capability-based sandboxing, supply-chain risk, reproducible builds, license choice for a language and runtime.
