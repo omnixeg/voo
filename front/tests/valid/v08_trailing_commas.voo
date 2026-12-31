@@ -1,0 +1,3 @@
+# comments and trailing commas
+table t(a: i64, b: str,) from "t.csv";
+t |> select(a,);

@@ -1,0 +1,6 @@
+table orders(id: u64, region: str, amount: f64, qty: u32) from "orders.csv";
+orders
+  |> filter(qty > 0)   # keep non-empty
+  |> group(region)
+  |> agg(n: count())
+  |> sort(n, desc: true);

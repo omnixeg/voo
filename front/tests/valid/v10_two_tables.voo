@@ -1,0 +1,4 @@
+table orders(id: u64, region: str, amount: f64, qty: u32) from "orders.csv";
+table users(uid: u64, name: str) from "users.csv";
+users |> sort(name);
+orders |> limit(3);

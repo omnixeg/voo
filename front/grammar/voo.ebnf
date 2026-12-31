@@ -1,0 +1,17 @@
+(* Voo front end, Phase 1. Statements end with ";". Comments start with "#" and run to end of line.
+   Keywords: table let from and or not. Types: u32 u64 i64 f64 str bool. *)
+program    = { statement } ;
+statement  = ( table_decl | let_stmt | expr ) ";" ;
+table_decl = "table" IDENT "(" [ column { "," column } [ "," ] ] ")" "from" STRING ;
+column     = IDENT ":" IDENT ;
+let_stmt   = "let" IDENT "=" expr ;
+expr       = or_expr { "|>" call } ;
+call       = IDENT "(" [ arg { "," arg } [ "," ] ] ")" ;
+arg        = [ IDENT ":" ] expr ;
+or_expr    = and_expr { "or" and_expr } ;
+and_expr   = cmp { "and" cmp } ;
+cmp        = add [ ( "<" | "<=" | ">" | ">=" | "==" | "!=" ) add ] ;
+add        = mul { ( "+" | "-" ) mul } ;
+mul        = unary { ( "*" | "/" ) unary } ;
+unary      = ( "-" | "not" ) unary | primary ;
+primary    = INT | FLOAT | STRING | call | IDENT | "(" expr ")" ;

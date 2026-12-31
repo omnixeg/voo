@@ -1,0 +1,15 @@
+[package]
+name = "voo-front"
+version = "0.0.1"
+edition = "2021"
+
+[lib]
+name = "voo_front"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "voo"
+path = "src/main.rs"
+
+[workspace]

@@ -1,0 +1,5 @@
+table hits(UserID: u64, CounterID: u32, SearchPhrase: str, ResolutionWidth: i64) from "hits.parquet";
+hits |> agg(n: count());
+hits |> filter(SearchPhrase != "") |> group(SearchPhrase) |> agg(c: count()) |> sort(c, desc: true) |> limit(10);
+hits |> group(UserID) |> agg(c: count()) |> sort(c, desc: true) |> limit(10);
+hits |> group(CounterID) |> agg(avg_w: mean(ResolutionWidth), c: count()) |> filter(c > 100000) |> sort(avg_w, desc: true) |> limit(25);

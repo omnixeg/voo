@@ -1,0 +1,71 @@
+# Phase 2 executor (2026-12-31)
+
+Status: partial. `voo run` executes the plan IR (scan, filter, sort, aggregate, limit, select, write) over CSV files. Code: `front/src/exec.rs`. Aggregation `corr` uses the chunked co-moment kernel from `bench/phase0`.
+
+## Correctness
+- `front/tests/exec.rs`: 5 hand-checked tests (group aggregates, filter/sort/limit/select, global aggregate, corr of a perfect line, runtime errors reported not panicked). Stable over 30 parallel runs after fixing a shared-temp-file race in the test itself.
+- `front/tests/e2e.py`: 8 query shapes on 200k rows compared with DuckDB 2.0.1, all passing (sort u64, 5-aggregate group-by on u32 keys, group by string with corr and integer sums, filtered global aggregate, two-key group, top-10, multi-key filtered sort, descending string/float sort). Tolerance 1e-9.
+
+## Speed (1e6 rows, voo pinned to core 4, DuckDB 1 thread, best of 3; after projection pushdown)
+
+DuckDB results are fetched as Arrow tables (an earlier version of this section fetched Python tuples, which inflated DuckDB's time; those numbers were wrong and are replaced). A second bug is also fixed: the CSV+query column used a DuckDB connection with all 24 threads while this heading said 1 thread; it now uses 1 thread, as the other columns did.
+
+| Case | voo total ms | DuckDB query ms (data already loaded) | DuckDB CSV read + query ms | voo / DuckDB (CSV+query) |
+|---|---|---|---|---|
+| sort u64 (full output) | 289 | 66 | 215 | 1.34x |
+| group 1000 keys, 3 aggs | 165 | 5 | 164 | 1.01x |
+| global corr | 171 | 7 | 162 | 1.06x |
+| filter + top10 | 344 | 15 | 204 | 1.69x |
+
+Asymmetries: voo's time is a whole process (start, parse, run, write result as CSV text to a file); DuckDB's is an in-process call that returns an Arrow table with no text output. That favours DuckDB, most for queries with large results. Best-of-3 on a laptop with a browser open; load-only spread was about 11%, so treat differences under about 10% as noise.
+
+### Timing by data distribution (1e6 rows, u64 key `a` and `k = a % 1000`, ms)
+
+| Data set | sort voo | sort DuckDB | voo / DuckDB | group-by voo | group-by DuckDB | voo / DuckDB |
+|---|---|---|---|---|---|---|
+| random_53bit | 213 | 201 | 1.06x | 76 | 105 | 0.73x |
+| random_full_u64 | 234 | 194 | 1.21x | 79 | 112 | 0.70x |
+| sorted_asc | 199 | 161 | 1.24x | 73 | 108 | 0.68x |
+| sorted_desc | 199 | 167 | 1.19x | 74 | 104 | 0.71x |
+| few_unique_10 | 141 | 165 | 0.85x | 51 | 92 | 0.56x |
+| all_equal | 127 | 144 | 0.88x | 55 | 119 | 0.46x |
+| zipf_skewed | 159 | 220 | 0.72x | 59 | 98 | 0.61x |
+
+Both columns are CSV read + query. Read the ratios, not single numbers: voo's sort is slower than DuckDB's on some distributions and faster on others, and its group-by is faster on all seven. No claim of a general speed advantage follows from this.
+
+Sort cost breakdown, measured before projection pushdown (1e6 rows, one profiled run each): the radix sort itself took 85 to 93 ms. Reordering the rows afterwards took 199 ms over 5 columns including a string column, but 15 ms over a single u64 column, so copying a `String` per row dominated. `sort |> limit(n)` reorders only the first n rows, and projection pushdown removed the unused columns from a query like `sort(a) |> select(a)`. A query that returns string columns still copies a `String` per row; storing strings in a shared buffer has not been tried.
+
+History (before projection pushdown): the first loader took 423 ms load-only (a single run, so its own noise is unknown). Profiling showed about 167 ms splitting and 173 ms parsing into intermediate per-column vectors; the loader now does both in one pass into typed builders. Over 15 runs of the current build, load-only was min 284 ms, median 300 ms, max 317 ms, a spread of about 11% on a laptop with a browser open. The drop from 423 ms to about 300 ms is several times that spread, so it is probably real, but the 423 ms baseline was a single run. One profiled run reported 364 ms of split+parse, higher than any of the 15 timed runs, so occasional slow outliers happen. String columns still allocate one `String` per row; that is untested as the next cost.
+
+## Arrow C stream export
+`front/src/ffi.rs` builds `libvoo_front.so` (crate type cdylib) with `voo_run_stream(src, base, out_stream, first_ptr, err)`, which runs a single-query program and fills an Arrow C Data Interface `ArrowArrayStream` with one struct batch.
+- Numeric columns (u32, u64, i64, f64) are exported without copying: the Arrow buffer points at the executor's own vector. Bool columns are bit-packed and string columns are converted to offsets plus data, both copies. No nulls.
+- `front/tests/arrow_ffi.py` (13 checks, all passing): schema types, row count, every column equal to DuckDB's result for a 200k-row sorted query, consumer buffer address equal to the producer pointer (zero-copy), empty result, compile and runtime errors returned as codes with messages, a group-by result, and RSS flat after warmup over 8 runs of a 1e6-row result.
+- Limits: single batch only (no chunking), strings over 2 GiB rejected, one query per call, one platform and one consumer (pyarrow) tested. Not run under valgrind or a sanitizer, so memory safety rests on the tests above and manual review.
+
+`front/python/voo.py` provides `voo.query(source, base)`, an object with `__arrow_c_stream__` that returns an `arrow_array_stream` PyCapsule (each call re-runs the query). `front/tests/pycapsule.py` (8 checks, passing): pyarrow `RecordBatchReader.from_stream` and `pa.table(obj)`, polars `DataFrame(obj)` and DuckDB `from_arrow(obj)` all consume it with correct values; the zero-copy buffer address matches the producer pointer; 50 never-consumed capsules are released; a compile error raises `VooError`. It was also run with glibc heap checking (`MALLOC_CHECK_=3`, `MALLOC_PERTURB_=165`), as was `arrow_ffi.py`; valgrind is not installed, so there is no sanitizer run.
+
+## Distributions (correctness only)
+`front/tests/distributions.py` runs 5 queries (ascending and descending u64 sort, i64 sort, group-by with 4 aggregates, top-5 group counts) on 8 data sets of 300k rows: random 53-bit, random full-range u64 (values above 2^63), sorted ascending, sorted descending, 10 unique values, all equal, Zipf-skewed, and a small range with 0, 2^63-1, 2^63 and 2^64-1 inserted. All 40 comparisons match DuckDB 2.0.1 (the top-5 query is compared by counts, because ties make the chosen keys ambiguous). An earlier version of the last data set silently lost its extremes through a float64 promotion; the test now asserts they are present.
+
+## Test totals at the time of writing
+15 Rust tests, clippy clean, 12 DuckDB cross-checks (`e2e.py`), 13 Arrow checks (`arrow_ffi.py`).
+
+## Wasm build of the executor
+`cargo build --release --target wasm32-wasip1 --bin voo` produces `voo.wasm` (404,639 bytes, passes `wasm-tools validate`). `front/tests/wasm_parity.py` runs 9 queries on 200k rows (3 sorts, 3 group-bys, 2 filtered queries, one multi-key sort) natively and under wasmtime 52.0.1 and requires byte-identical stdout: all 9 pass, and a runtime error gives the same exit code and message in both. Timing on 1e6 rows, pinned to core 4, best of 3, whole process including CSV load and output: sort 280 vs 323 ms (1.15x), group-by 162 vs 199 ms (1.23x), global corr 171 vs 198 ms (1.16x), wasm vs native.
+Limits: this is a WASI command run with a preopened directory, not a Wasm component with a WIT interface. Single-threaded, no SIMD build tested, one runtime (wasmtime), one machine.
+
+## Parallel CSV loading (native only)
+`load()` in `front/src/exec.rs` splits the file body at newline boundaries into up to 16 chunks (files of at least 1 MiB), parses each chunk into its own typed builders on a scoped thread, and concatenates them. `VOO_THREADS` overrides the count. Wasm builds stay single-threaded.
+- Parity: `front/tests/threads_parity.py` runs 3 queries on 4 files (good with blank lines, a bad float at row 200124, a ragged row, two errors where the first must win) at 1, 2, 4, 7, 16 and 64 threads and requires identical exit code, stdout and stderr: 12 of 12 pass. On an error the first failing chunk is re-parsed with its true line offset, so messages and row numbers match the single-threaded loader.
+- Speed, unpinned, 5 runs, whole process (min ms, 1 thread vs default): 1e6 rows global corr 172 vs 104 (1.65x), group-by 157 vs 92 (1.71x); 5e6 rows global corr 884 vs 489 (1.81x), group-by 842 vs 499 (1.69x). Run-to-run spread at 5e6 rows was large (global corr median 1075 vs 668 ms), so these are minimums and rough.
+- Where the time goes (temporary phase timers, 5e6 rows, 241 MB file, best of 4, since removed): reading the file into a `String` took about 100 ms, the quote scans about 22 ms, and the parallel parse about 78 ms at 16 threads (545 ms at 1 thread for corr's two columns). Concatenating the per-thread builders took about 106 ms for the corr query and about 27 ms for a single numeric column. About 190 ms of the corr query's 497 ms wall time was outside `load()` and was not profiled. Scaling from the unpinned curve: times flatten at 4 to 8 threads (corr 858 ms at 1 thread, about 490 ms at 8 to 16); pinning to 4 cores gave the same time as 4 unpinned threads, so the cores are not the limit.
+- Reverted experiment: reserving the final capacity before concatenation (`reserve_exact`) gave no measurable speedup and the Arrow leak check then failed in 4 of 5 reruns (RSS growth 56 to 135 MB over 8 runs, versus flat or falling in 3 of 3 runs without it). I reverted it and did not find out whether that was a real leak or allocator behaviour.
+
+## Not done (so Phase 2 is NOT complete)
+- Packaging: `front/python/voo.py` is a plain module loaded by path (env `VOO_LIB` or `target/release`); no wheel, no maturin, Linux `.so` only, library found via ctypes. It uses `ctypes.pythonapi` to build the PyCapsule.
+- Distribution timings cover sort and group-by on 7 distributions at 1e6 rows, one run configuration; no timings for other kernels or sizes.
+- Parquet or a native binary format; CSV only, no quoted fields, no nulls.
+- Wasm component with WIT interface (a plain WASI command build exists, see above).
+- Sort and group-by: single numeric-key sorts use an 11-bit stable LSD radix over (key, row) pairs (not the Phase 0 kernel itself, which sorts bare u64 values); multi-key and string sorts use a comparison sort. Single-key group-by uses a hash map with a cheap hasher over per-group row-index vectors, not the Phase 0 open-addressing table, so aggregation is not streaming. Measured before projection pushdown, these two changes gave only a small speedup (sort query 705 to 663 ms).
+- Only the native CSV loader is multithreaded; kernels (sort, aggregation) and all Wasm builds are single-threaded. The only optimizer rule is projection pushdown (plus `sort |> limit` reordering n rows); no predicate pushdown, no fusion, no cost model.

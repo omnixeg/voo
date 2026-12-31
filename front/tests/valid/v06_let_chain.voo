@@ -1,0 +1,3 @@
+table orders(id: u64, region: str, amount: f64, qty: u32) from "orders.csv";
+let big = orders |> filter(amount > 100.0);
+big |> sort(amount) |> limit(10) |> select(id, amount) |> write("out.csv");

@@ -1,0 +1,2 @@
+table keys(a: u64) from "sort_random_u64.parquet";
+keys |> sort(a);

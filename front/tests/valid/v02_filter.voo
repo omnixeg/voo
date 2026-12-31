@@ -1,0 +1,2 @@
+table orders(id: u64, region: str, amount: f64, qty: u32) from "orders.csv";
+orders |> filter(amount > 10.0 and qty >= 2);

@@ -1,0 +1,3 @@
+table g(id1: u32, id3: u32, v1: f64, v3: f64) from "groupby_1e7.parquet";
+g |> group(id1) |> agg(s: sum(v1));
+g |> group(id3) |> agg(s: sum(v1), m: mean(v3));

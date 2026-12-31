@@ -1,0 +1,2 @@
+table t(k: u32, v: f64) from "t.parquet";
+t |> group(k) |> agg(s: sum(v)) |> sort(s, desc: true) |> limit(5) |> write("out.parquet");

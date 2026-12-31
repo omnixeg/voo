@@ -1,0 +1,2 @@
+table orders(id: u64, region: str, amount: f64, qty: u32) from "orders.csv";
+orders |> group(region) |> agg(r: corr(amount, qty), lo: min(amount), hi: max(id));

@@ -1,0 +1,3 @@
+table orders(id: u64, region: str, amount: f64, qty: u32) from "orders.csv";
+orders |> agg(n: count(), r: corr(amount, qty), total: sum(amount));
+orders |> filter(qty > 1) |> agg(m: mean(amount));

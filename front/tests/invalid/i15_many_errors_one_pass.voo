@@ -1,0 +1,6 @@
+# expect: E0100 E0200 E0201 E0204 E0205
+table orders(id: u64, region: str, amount: f64, qty: u32) from "orders.csv";
+orders |> filter(amout > 1.0);
+ordres |> limit(1);
+orders |> sorted(id);
+orders |> limit(1, 2)

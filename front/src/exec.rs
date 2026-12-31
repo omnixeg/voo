@@ -1,0 +1,759 @@
+use crate::ast::{Expr, ExprKind};
+use crate::plan::{AggSpec, Plan};
+use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::path::Path;
+
+#[derive(Clone, Debug)]
+pub enum Col {
+    U32(Vec<u32>),
+    U64(Vec<u64>),
+    I64(Vec<i64>),
+    F64(Vec<f64>),
+    Str(Vec<String>),
+    Bool(Vec<bool>),
+}
+
+#[derive(Clone, Debug)]
+pub struct Table {
+    pub names: Vec<String>,
+    pub cols: Vec<Col>,
+}
+
+#[derive(Clone, Debug)]
+enum V {
+    I(i64),
+    F(f64),
+    S(String),
+    B(bool),
+}
+
+macro_rules! each {
+    ($c:expr, $v:ident => $e:expr) => {
+        match $c {
+            Col::U32($v) => $e,
+            Col::U64($v) => $e,
+            Col::I64($v) => $e,
+            Col::F64($v) => $e,
+            Col::Str($v) => $e,
+            Col::Bool($v) => $e,
+        }
+    };
+}
+
+impl Col {
+    pub fn len(&self) -> usize {
+        each!(self, v => v.len())
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    fn take(&self, idx: &[usize]) -> Col {
+        match self {
+            Col::U32(v) => Col::U32(idx.iter().map(|&i| v[i]).collect()),
+            Col::U64(v) => Col::U64(idx.iter().map(|&i| v[i]).collect()),
+            Col::I64(v) => Col::I64(idx.iter().map(|&i| v[i]).collect()),
+            Col::F64(v) => Col::F64(idx.iter().map(|&i| v[i]).collect()),
+            Col::Str(v) => Col::Str(idx.iter().map(|&i| v[i].clone()).collect()),
+            Col::Bool(v) => Col::Bool(idx.iter().map(|&i| v[i]).collect()),
+        }
+    }
+    fn fmt(&self, i: usize) -> String {
+        each!(self, v => v[i].to_string())
+    }
+    fn cmp_at(&self, a: usize, b: usize) -> Ordering {
+        match self {
+            Col::U32(v) => v[a].cmp(&v[b]),
+            Col::U64(v) => v[a].cmp(&v[b]),
+            Col::I64(v) => v[a].cmp(&v[b]),
+            Col::F64(v) => v[a].total_cmp(&v[b]),
+            Col::Str(v) => v[a].cmp(&v[b]),
+            Col::Bool(v) => v[a].cmp(&v[b]),
+        }
+    }
+    fn value(&self, i: usize) -> V {
+        match self {
+            Col::U32(v) => V::I(v[i] as i64),
+            Col::U64(v) => V::I(v[i] as i64),
+            Col::I64(v) => V::I(v[i]),
+            Col::F64(v) => V::F(v[i]),
+            Col::Str(v) => V::S(v[i].clone()),
+            Col::Bool(v) => V::B(v[i]),
+        }
+    }
+    fn as_f64(&self, i: usize) -> f64 {
+        match self {
+            Col::U32(v) => v[i] as f64,
+            Col::U64(v) => v[i] as f64,
+            Col::I64(v) => v[i] as f64,
+            Col::F64(v) => v[i],
+            _ => f64::NAN,
+        }
+    }
+}
+
+impl Table {
+    pub fn rows(&self) -> usize {
+        self.cols.first().map_or(0, |c| c.len())
+    }
+    fn idx(&self, n: &str) -> Result<usize, String> {
+        self.names.iter().position(|x| x == n).ok_or_else(|| format!("no column `{}`", n))
+    }
+    fn take(&self, idx: &[usize]) -> Table {
+        Table { names: self.names.clone(), cols: self.cols.iter().map(|c| c.take(idx)).collect() }
+    }
+}
+
+fn vf(v: &V) -> f64 {
+    match v {
+        V::I(x) => *x as f64,
+        V::F(x) => *x,
+        _ => f64::NAN,
+    }
+}
+
+fn vcmp(a: &V, b: &V) -> Option<Ordering> {
+    match (a, b) {
+        (V::I(x), V::I(y)) => Some(x.cmp(y)),
+        (V::S(x), V::S(y)) => Some(x.cmp(y)),
+        (V::B(x), V::B(y)) => Some(x.cmp(y)),
+        _ => vf(a).partial_cmp(&vf(b)),
+    }
+}
+
+fn eval(e: &Expr, t: &Table, i: usize) -> Result<V, String> {
+    match &e.kind {
+        ExprKind::Int(v) => Ok(V::I(*v)),
+        ExprKind::Float(v) => Ok(V::F(*v)),
+        ExprKind::Str(s) => Ok(V::S(s.clone())),
+        ExprKind::Ident(n) => {
+            if n == "true" {
+                return Ok(V::B(true));
+            }
+            if n == "false" {
+                return Ok(V::B(false));
+            }
+            Ok(t.cols[t.idx(n)?].value(i))
+        }
+        ExprKind::Unary { op, e: inner } => match (*op, eval(inner, t, i)?) {
+            ("not", V::B(b)) => Ok(V::B(!b)),
+            ("-", V::I(x)) => x.checked_neg().map(V::I).ok_or_else(|| "integer overflow".to_string()),
+            ("-", V::F(x)) => Ok(V::F(-x)),
+            _ => Err("invalid unary operand".into()),
+        },
+        ExprKind::Bin { op, l, r } => {
+            if *op == "and" || *op == "or" {
+                let a = match eval(l, t, i)? {
+                    V::B(a) => a,
+                    _ => return Err("expected bool".into()),
+                };
+                if (*op == "and" && !a) || (*op == "or" && a) {
+                    return Ok(V::B(a));
+                }
+                return match eval(r, t, i)? {
+                    V::B(b) => Ok(V::B(b)),
+                    _ => Err("expected bool".into()),
+                };
+            }
+            let a = eval(l, t, i)?;
+            let b = eval(r, t, i)?;
+            if matches!(*op, "<" | "<=" | ">" | ">=" | "==" | "!=") {
+                let o = vcmp(&a, &b);
+                let res = match (*op, o) {
+                    ("<", Some(Ordering::Less)) => true,
+                    ("<=", Some(Ordering::Less | Ordering::Equal)) => true,
+                    (">", Some(Ordering::Greater)) => true,
+                    (">=", Some(Ordering::Greater | Ordering::Equal)) => true,
+                    ("==", Some(Ordering::Equal)) => true,
+                    ("!=", o) => o != Some(Ordering::Equal),
+                    _ => false,
+                };
+                return Ok(V::B(res));
+            }
+            match (&a, &b) {
+                (V::I(x), V::I(y)) => {
+                    let r = match *op {
+                        "+" => x.checked_add(*y),
+                        "-" => x.checked_sub(*y),
+                        "*" => x.checked_mul(*y),
+                        _ => {
+                            if *y == 0 {
+                                return Err("division by zero".into());
+                            }
+                            x.checked_div(*y)
+                        }
+                    };
+                    r.map(V::I).ok_or_else(|| "integer overflow".to_string())
+                }
+                _ => {
+                    let (x, y) = (vf(&a), vf(&b));
+                    Ok(V::F(match *op {
+                        "+" => x + y,
+                        "-" => x - y,
+                        "*" => x * y,
+                        _ => x / y,
+                    }))
+                }
+            }
+        }
+        _ => Err("expression kind not executable".into()),
+    }
+}
+
+enum Builder {
+    U32(Vec<u32>),
+    U64(Vec<u64>),
+    I64(Vec<i64>),
+    F64(Vec<f64>),
+    Bool(Vec<bool>),
+    Str(Vec<String>),
+}
+
+impl Builder {
+    fn new(ty: &str) -> Result<Builder, String> {
+        Ok(match ty {
+            "u32" => Builder::U32(vec![]),
+            "u64" => Builder::U64(vec![]),
+            "i64" => Builder::I64(vec![]),
+            "f64" => Builder::F64(vec![]),
+            "bool" => Builder::Bool(vec![]),
+            "str" => Builder::Str(vec![]),
+            other => return Err(format!("unsupported column type `{}`", other)),
+        })
+    }
+    fn push(&mut self, s: &str) -> Result<(), String> {
+        match self {
+            Builder::U32(v) => v.push(s.trim().parse::<u32>().map_err(|e| e.to_string())?),
+            Builder::U64(v) => v.push(s.trim().parse::<u64>().map_err(|e| e.to_string())?),
+            Builder::I64(v) => v.push(s.trim().parse::<i64>().map_err(|e| e.to_string())?),
+            Builder::F64(v) => v.push(s.trim().parse::<f64>().map_err(|e| e.to_string())?),
+            Builder::Bool(v) => v.push(s.trim().parse::<bool>().map_err(|e| e.to_string())?),
+            Builder::Str(v) => v.push(s.to_string()),
+        }
+        Ok(())
+    }
+    fn append(&mut self, o: Builder) {
+        match (self, o) {
+            (Builder::U32(a), Builder::U32(b)) => a.extend(b),
+            (Builder::U64(a), Builder::U64(b)) => a.extend(b),
+            (Builder::I64(a), Builder::I64(b)) => a.extend(b),
+            (Builder::F64(a), Builder::F64(b)) => a.extend(b),
+            (Builder::Bool(a), Builder::Bool(b)) => a.extend(b),
+            (Builder::Str(a), Builder::Str(b)) => a.extend(b),
+            _ => unreachable!("builders of one column always have the same type"),
+        }
+    }
+    fn finish(self) -> Col {
+        match self {
+            Builder::U32(v) => Col::U32(v),
+            Builder::U64(v) => Col::U64(v),
+            Builder::I64(v) => Col::I64(v),
+            Builder::F64(v) => Col::F64(v),
+            Builder::Bool(v) => Col::Bool(v),
+            Builder::Str(v) => Col::Str(v),
+        }
+    }
+}
+
+fn threads_for(len: usize) -> usize {
+    if let Some(n) = std::env::var("VOO_THREADS").ok().and_then(|s| s.parse::<usize>().ok()) {
+        return n.max(1);
+    }
+    if cfg!(target_arch = "wasm32") || len < (1 << 20) {
+        return 1;
+    }
+    std::thread::available_parallelism().map_or(1, |n| n.get()).min(16)
+}
+
+// Splits at newline boundaries; every range starts at the beginning of a line.
+fn split_ranges(body: &str, n: usize) -> Vec<std::ops::Range<usize>> {
+    let b = body.as_bytes();
+    let mut cuts = vec![0usize];
+    for i in 1..n {
+        let start = (b.len() / n * i).max(*cuts.last().unwrap());
+        if let Some(p) = b[start..].iter().position(|&c| c == b'\n') {
+            let c = start + p + 1;
+            if c > *cuts.last().unwrap() && c < b.len() {
+                cuts.push(c);
+            }
+        }
+    }
+    cuts.push(b.len());
+    cuts.windows(2).map(|w| w[0]..w[1]).collect()
+}
+
+fn parse_chunk(text: &str, slot: &[Vec<usize>], specs: &[(String, String)], ncols: usize, line_base: usize) -> Result<Vec<Builder>, String> {
+    let mut builders: Vec<Builder> = specs.iter().map(|(_, ty)| Builder::new(ty)).collect::<Result<_, _>>()?;
+    for (ln, line) in text.lines().enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let mut cnt = 0;
+        for (j, f) in line.split(',').enumerate() {
+            cnt += 1;
+            if let Some(ks) = slot.get(j) {
+                for &k in ks {
+                    builders[k].push(f).map_err(|e| format!("column `{}` row {}: {:?}: {}", specs[k].0, line_base + ln + 2, f, e))?;
+                }
+            }
+        }
+        if cnt != ncols {
+            return Err(format!("row has {} fields, header has {}", cnt, ncols));
+        }
+    }
+    Ok(builders)
+}
+
+fn load(base: &Path, path: &str, cols: &[String]) -> Result<Table, String> {
+    let full = if Path::new(path).is_absolute() { Path::new(path).to_path_buf() } else { base.join(path) };
+    let text = std::fs::read_to_string(&full).map_err(|e| format!("cannot read {}: {}", full.display(), e))?;
+    let hdr_end = text.find('\n').map_or(text.len(), |i| i + 1);
+    let header = text.lines().next().ok_or_else(|| format!("{} is empty", full.display()))?;
+    if header.contains('"') {
+        return Err("quoted CSV fields are not supported".into());
+    }
+    let hnames: Vec<&str> = header.split(',').map(str::trim).collect();
+    let specs: Vec<(String, String)> = cols.iter().filter_map(|c| c.split_once(':').map(|(a, b)| (a.to_string(), b.to_string()))).collect();
+    let pos: Vec<usize> = specs
+        .iter()
+        .map(|(n, _)| hnames.iter().position(|h| h == n).ok_or_else(|| format!("column `{}` missing in {}", n, full.display())))
+        .collect::<Result<_, _>>()?;
+    if text.contains('"') {
+        return Err("quoted CSV fields are not supported".into());
+    }
+    let mut slot: Vec<Vec<usize>> = vec![vec![]; hnames.len()];
+    for (k, &p) in pos.iter().enumerate() {
+        slot[p].push(k);
+    }
+    let body = &text[hdr_end..];
+    let ranges = split_ranges(body, threads_for(body.len()));
+    let (slot_r, specs_r, nc) = (&slot, &specs, hnames.len());
+    let results: Vec<Result<Vec<Builder>, String>> = if ranges.len() == 1 {
+        vec![parse_chunk(body, slot_r, specs_r, nc, 0)]
+    } else {
+        std::thread::scope(|s| {
+            let hs: Vec<_> = ranges
+                .iter()
+                .map(|r| {
+                    let chunk = &body[r.clone()];
+                    s.spawn(move || parse_chunk(chunk, slot_r, specs_r, nc, 0))
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("loader thread panicked".to_string()))).collect()
+        })
+    };
+    if let Some(bad) = results.iter().position(|r| r.is_err()) {
+        // Re-parse only the first failing chunk with its true line offset so the message matches a single-threaded load.
+        let r = &ranges[bad];
+        let base_ln = body.as_bytes()[..r.start].iter().filter(|&&c| c == b'\n').count();
+        return match parse_chunk(&body[r.clone()], slot_r, specs_r, nc, base_ln) {
+            Err(e) => Err(e),
+            Ok(_) => results.into_iter().nth(bad).unwrap().map(|_| unreachable!()),
+        };
+    }
+    let mut it = results.into_iter();
+    let mut builders = it.next().unwrap()?;
+    for r in it {
+        for (a, b) in builders.iter_mut().zip(r?) {
+            a.append(b);
+        }
+    }
+    Ok(Table { names: specs.into_iter().map(|s| s.0).collect(), cols: builders.into_iter().map(Builder::finish).collect() })
+}
+
+#[derive(Clone, Copy)]
+struct CoMoment {
+    n: f64,
+    mx: f64,
+    my: f64,
+    m2x: f64,
+    m2y: f64,
+    cxy: f64,
+}
+
+fn merge(a: CoMoment, b: CoMoment) -> CoMoment {
+    if a.n == 0.0 {
+        return b;
+    }
+    let n = a.n + b.n;
+    let (dx, dy) = (b.mx - a.mx, b.my - a.my);
+    let w = a.n * b.n / n;
+    CoMoment { n, mx: a.mx + dx * b.n / n, my: a.my + dy * b.n / n, m2x: a.m2x + b.m2x + dx * dx * w, m2y: a.m2y + b.m2y + dy * dy * w, cxy: a.cxy + b.cxy + dx * dy * w }
+}
+
+// Same kernel as bench/phase0 co_moment_chunked: first-element shift, 4096-row chunks, Chan merge, means kept as offsets.
+fn corr_chunked(x: &[f64], y: &[f64]) -> f64 {
+    let mut acc = CoMoment { n: 0.0, mx: 0.0, my: 0.0, m2x: 0.0, m2y: 0.0, cxy: 0.0 };
+    let (bx, by) = (x.first().copied().unwrap_or(0.0), y.first().copied().unwrap_or(0.0));
+    for (cx, cy) in x.chunks(4096).zip(y.chunks(4096)) {
+        let (x0, y0, m) = (cx[0], cy[0], cx.len() as f64);
+        let (mut sx, mut sy) = (0.0f64, 0.0f64);
+        for i in 0..cx.len() {
+            sx += cx[i] - x0;
+            sy += cy[i] - y0;
+        }
+        let (ax, ay) = (sx / m, sy / m);
+        let (mut m2x, mut m2y, mut cxy) = (0.0f64, 0.0f64, 0.0f64);
+        for i in 0..cx.len() {
+            let (dx, dy) = (cx[i] - x0 - ax, cy[i] - y0 - ay);
+            m2x += dx * dx;
+            m2y += dy * dy;
+            cxy += dx * dy;
+        }
+        acc = merge(acc, CoMoment { n: m, mx: (x0 - bx) + ax, my: (y0 - by) + ay, m2x, m2y, cxy });
+    }
+    acc.cxy / (acc.m2x * acc.m2y).sqrt()
+}
+
+#[derive(Default)]
+struct Fx(u64);
+impl std::hash::Hasher for Fx {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, b: &[u8]) {
+        for &x in b {
+            self.write_u64(x as u64);
+        }
+    }
+    fn write_u64(&mut self, x: u64) {
+        self.0 = (self.0.rotate_left(5) ^ x).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+// Stable LSD radix sort of (key, row) pairs, 11-bit digits; returns the row permutation.
+fn radix_perm(keys: Vec<u64>) -> Vec<usize> {
+    let n = keys.len();
+    let mut a: Vec<(u64, u32)> = keys.into_iter().enumerate().map(|(i, k)| (k, i as u32)).collect();
+    let mut b = vec![(0u64, 0u32); n];
+    let mut counts = vec![[0usize; 2048]; 6];
+    for &(k, _) in &a {
+        for (p, c) in counts.iter_mut().enumerate() {
+            c[((k >> (p * 11)) & 0x7FF) as usize] += 1;
+        }
+    }
+    for (p, c) in counts.iter_mut().enumerate() {
+        if c.contains(&n) {
+            continue;
+        }
+        let mut sum = 0usize;
+        for x in c.iter_mut() {
+            let t = *x;
+            *x = sum;
+            sum += t;
+        }
+        for &(k, i) in &a {
+            let d = ((k >> (p * 11)) & 0x7FF) as usize;
+            b[c[d]] = (k, i);
+            c[d] += 1;
+        }
+        std::mem::swap(&mut a, &mut b);
+    }
+    a.into_iter().map(|(_, i)| i as usize).collect()
+}
+
+fn radix_sorted(t: &Table, kc: &[(usize, bool)]) -> Option<Vec<usize>> {
+    if kc.len() != 1 || t.rows() >= u32::MAX as usize {
+        return None;
+    }
+    let (c, desc) = kc[0];
+    let mut keys: Vec<u64> = match &t.cols[c] {
+        Col::U32(v) => v.iter().map(|&x| x as u64).collect(),
+        Col::U64(v) => v.clone(),
+        Col::I64(v) => v.iter().map(|&x| (x as u64) ^ (1 << 63)).collect(),
+        Col::F64(v) => v.iter().map(|x| { let b = x.to_bits(); if b >> 63 == 1 { !b } else { b | (1 << 63) } }).collect(),
+        _ => return None,
+    };
+    if desc {
+        for k in keys.iter_mut() {
+            *k = !*k;
+        }
+    }
+    Some(radix_perm(keys))
+}
+
+fn agg_col(t: &Table, s: &AggSpec, groups: &[Vec<usize>]) -> Result<Col, String> {
+    let col = |k: usize| -> Result<&Col, String> { t.cols.get(t.idx(s.cols.get(k).ok_or("missing aggregate column")?)?).ok_or_else(|| "bad column".to_string()) };
+    match s.func.as_str() {
+        "count" => Ok(Col::U64(groups.iter().map(|g| g.len() as u64).collect())),
+        "sum" => match col(0)? {
+            Col::U32(v) => {
+                let mut o = vec![];
+                for g in groups {
+                    let mut a = 0u64;
+                    for &i in g {
+                        a = a.checked_add(v[i] as u64).ok_or("integer overflow in sum")?;
+                    }
+                    o.push(a);
+                }
+                Ok(Col::U64(o))
+            }
+            Col::U64(v) => {
+                let mut o = vec![];
+                for g in groups {
+                    let mut a = 0u64;
+                    for &i in g {
+                        a = a.checked_add(v[i]).ok_or("integer overflow in sum")?;
+                    }
+                    o.push(a);
+                }
+                Ok(Col::U64(o))
+            }
+            Col::I64(v) => {
+                let mut o = vec![];
+                for g in groups {
+                    let mut a = 0i64;
+                    for &i in g {
+                        a = a.checked_add(v[i]).ok_or("integer overflow in sum")?;
+                    }
+                    o.push(a);
+                }
+                Ok(Col::I64(o))
+            }
+            Col::F64(v) => Ok(Col::F64(groups.iter().map(|g| g.iter().map(|&i| v[i]).sum::<f64>()).collect())),
+            _ => Err("sum needs a numeric column".into()),
+        },
+        "mean" => {
+            let c = col(0)?;
+            Ok(Col::F64(groups.iter().map(|g| g.iter().map(|&i| c.as_f64(i)).sum::<f64>() / g.len() as f64).collect()))
+        }
+        "min" | "max" => {
+            let c = col(0)?;
+            let want = if s.func == "min" { Ordering::Less } else { Ordering::Greater };
+            let idx: Vec<usize> = groups
+                .iter()
+                .map(|g| {
+                    let mut b = g[0];
+                    for &i in &g[1..] {
+                        if c.cmp_at(i, b) == want {
+                            b = i;
+                        }
+                    }
+                    b
+                })
+                .collect();
+            Ok(c.take(&idx))
+        }
+        "corr" => {
+            let (x, y) = (col(0)?, col(1)?);
+            Ok(Col::F64(
+                groups
+                    .iter()
+                    .map(|g| {
+                        let xs: Vec<f64> = g.iter().map(|&i| x.as_f64(i)).collect();
+                        let ys: Vec<f64> = g.iter().map(|&i| y.as_f64(i)).collect();
+                        corr_chunked(&xs, &ys)
+                    })
+                    .collect(),
+            ))
+        }
+        other => Err(format!("unknown aggregate `{}`", other)),
+    }
+}
+
+fn aggregate(t: &Table, keys: &[String], specs: &[AggSpec]) -> Result<Table, String> {
+    let n = t.rows();
+    let kidx: Vec<usize> = keys.iter().map(|k| t.idx(k)).collect::<Result<_, _>>()?;
+    let mut codes: Vec<Vec<u64>> = vec![];
+    for &k in &kidx {
+        codes.push(match &t.cols[k] {
+            Col::U32(v) => v.iter().map(|&x| x as u64).collect(),
+            Col::U64(v) => v.clone(),
+            Col::I64(v) => v.iter().map(|&x| x as u64).collect(),
+            Col::F64(v) => v.iter().map(|x| x.to_bits()).collect(),
+            Col::Bool(v) => v.iter().map(|&x| x as u64).collect(),
+            Col::Str(v) => {
+                let mut m: HashMap<&str, u64> = HashMap::new();
+                v.iter()
+                    .map(|s| {
+                        let l = m.len() as u64;
+                        *m.entry(s.as_str()).or_insert(l)
+                    })
+                    .collect()
+            }
+        });
+    }
+    let mut groups: Vec<Vec<usize>> = vec![];
+    if kidx.is_empty() {
+        if n == 0 {
+            return Err("aggregate over empty input".into());
+        }
+        groups.push((0..n).collect());
+    } else {
+        if codes.len() == 1 {
+            let mut gmap: HashMap<u64, usize, std::hash::BuildHasherDefault<Fx>> = HashMap::default();
+            for (i, &k) in codes[0].iter().enumerate() {
+                let g = *gmap.entry(k).or_insert_with(|| {
+                    groups.push(vec![]);
+                    groups.len() - 1
+                });
+                groups[g].push(i);
+            }
+        } else {
+            let mut gmap: HashMap<Vec<u64>, usize> = HashMap::new();
+            for i in 0..n {
+                let key: Vec<u64> = codes.iter().map(|c| c[i]).collect();
+                let g = *gmap.entry(key).or_insert_with(|| {
+                    groups.push(vec![]);
+                    groups.len() - 1
+                });
+                groups[g].push(i);
+            }
+        }
+    }
+    let firsts: Vec<usize> = groups.iter().map(|g| g[0]).collect();
+    let mut names: Vec<String> = keys.to_vec();
+    let mut out: Vec<Col> = kidx.iter().map(|&k| t.cols[k].take(&firsts)).collect();
+    for s in specs {
+        names.push(s.name.clone());
+        out.push(agg_col(t, s, &groups)?);
+    }
+    let nk = kidx.len();
+    let mut perm: Vec<usize> = (0..groups.len()).collect();
+    if nk > 0 {
+        perm.sort_by(|&a, &b| {
+            for c in &out[..nk] {
+                let o = c.cmp_at(a, b);
+                if o != Ordering::Equal {
+                    return o;
+                }
+            }
+            Ordering::Equal
+        });
+    }
+    Ok(Table { names, cols: out.iter().map(|c| c.take(&perm)).collect() })
+}
+
+pub fn to_csv(t: &Table) -> String {
+    let q = |s: String| if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s };
+    let mut o = t.names.join(",");
+    o.push('\n');
+    for i in 0..t.rows() {
+        o.push_str(&t.cols.iter().map(|c| q(c.fmt(i))).collect::<Vec<_>>().join(","));
+        o.push('\n');
+    }
+    o
+}
+
+use std::collections::HashSet;
+
+fn idents(e: &Expr, out: &mut HashSet<String>) {
+    match &e.kind {
+        ExprKind::Ident(n) => {
+            out.insert(n.clone());
+        }
+        ExprKind::Bin { l, r, .. } => {
+            idents(l, out);
+            idents(r, out);
+        }
+        ExprKind::Unary { e, .. } => idents(e, out),
+        _ => {}
+    }
+}
+
+// Keep only the scan columns the rest of the plan reads; `need == None` means every column.
+fn prune(plan: &Plan, need: Option<HashSet<String>>) -> Plan {
+    let with = |mut s: Option<HashSet<String>>, extra: &mut dyn FnMut(&mut HashSet<String>)| {
+        if let Some(set) = s.as_mut() {
+            extra(set);
+        }
+        s
+    };
+    match plan {
+        Plan::Scan { table, path, cols } => Plan::Scan {
+            table: table.clone(),
+            path: path.clone(),
+            cols: match &need {
+                Some(s) => cols.iter().filter(|c| s.contains(c.split(':').next().unwrap_or(""))).cloned().collect(),
+                None => cols.clone(),
+            },
+        },
+        Plan::Filter { input, pred, expr } => {
+            let need = with(need, &mut |s| idents(expr, s));
+            Plan::Filter { input: Box::new(prune(input, need)), pred: pred.clone(), expr: expr.clone() }
+        }
+        Plan::Sort { input, keys } => {
+            let need = with(need, &mut |s| s.extend(keys.iter().map(|k| k.0.clone())));
+            Plan::Sort { input: Box::new(prune(input, need)), keys: keys.clone() }
+        }
+        Plan::Aggregate { input, keys, aggs, specs } => {
+            let mut s: HashSet<String> = keys.iter().cloned().collect();
+            for sp in specs {
+                s.extend(sp.cols.iter().cloned());
+            }
+            Plan::Aggregate { input: Box::new(prune(input, Some(s))), keys: keys.clone(), aggs: aggs.clone(), specs: specs.clone() }
+        }
+        Plan::Limit { input, n } => Plan::Limit { input: Box::new(prune(input, need)), n: *n },
+        Plan::Select { input, cols } => Plan::Select { input: Box::new(prune(input, Some(cols.iter().cloned().collect()))), cols: cols.clone() },
+        Plan::Write { input, path } => Plan::Write { input: Box::new(prune(input, need)), path: path.clone() },
+    }
+}
+
+pub fn run(plan: &Plan, base: &Path) -> Result<Table, String> {
+    exec_plan(&prune(plan, None), base)
+}
+
+fn sorted_perm(input: &Plan, keys: &[(String, bool)], base: &Path) -> Result<(Table, Vec<usize>), String> {
+    let t = exec_plan(input, base)?;
+            let kc: Vec<(usize, bool)> = keys.iter().map(|(k, d)| t.idx(k).map(|i| (i, *d))).collect::<Result<_, _>>()?;
+            let fast = radix_sorted(&t, &kc);
+            let done = fast.is_some();
+            let mut idx: Vec<usize> = fast.unwrap_or_else(|| (0..t.rows()).collect());
+            if !done {
+            idx.sort_by(|&a, &b| {
+                for &(c, d) in &kc {
+                    let o = t.cols[c].cmp_at(a, b);
+                    let o = if d { o.reverse() } else { o };
+                    if o != Ordering::Equal {
+                        return o;
+                    }
+                }
+                Ordering::Equal
+            });
+            }
+    Ok((t, idx))
+}
+
+fn exec_plan(plan: &Plan, base: &Path) -> Result<Table, String> {
+    match plan {
+        Plan::Scan { path, cols, .. } => load(base, path, cols),
+        Plan::Filter { input, expr, .. } => {
+            let t = exec_plan(input, base)?;
+            let mut keep = vec![];
+            for i in 0..t.rows() {
+                match eval(expr, &t, i)? {
+                    V::B(true) => keep.push(i),
+                    V::B(false) => {}
+                    _ => return Err("filter predicate is not bool".into()),
+                }
+            }
+            Ok(t.take(&keep))
+        }
+        Plan::Sort { input, keys } => {
+            let (t, idx) = sorted_perm(input, keys, base)?;
+            Ok(t.take(&idx))
+        }
+        Plan::Aggregate { input, keys, specs, .. } => aggregate(&exec_plan(input, base)?, keys, specs),
+        Plan::Limit { input, n } => {
+            if let Plan::Sort { input: si, keys } = input.as_ref() {
+                let (t, idx) = sorted_perm(si, keys, base)?;
+                let m = (*n as usize).min(idx.len());
+                return Ok(t.take(&idx[..m]));
+            }
+            let t = exec_plan(input, base)?;
+            let m = (*n as usize).min(t.rows());
+            Ok(t.take(&(0..m).collect::<Vec<_>>()))
+        }
+        Plan::Select { input, cols } => {
+            let t = exec_plan(input, base)?;
+            let idx: Vec<usize> = cols.iter().map(|c| t.idx(c)).collect::<Result<_, _>>()?;
+            Ok(Table { names: cols.clone(), cols: idx.iter().map(|&i| t.cols[i].clone()).collect() })
+        }
+        Plan::Write { input, path } => {
+            let t = exec_plan(input, base)?;
+            let full = if Path::new(path).is_absolute() { Path::new(path).to_path_buf() } else { base.join(path) };
+            std::fs::write(&full, to_csv(&t)).map_err(|e| format!("cannot write {}: {}", full.display(), e))?;
+            Ok(t)
+        }
+    }
+}

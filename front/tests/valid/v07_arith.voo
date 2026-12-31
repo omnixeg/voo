@@ -1,0 +1,2 @@
+table orders(id: u64, region: str, amount: f64, qty: u32) from "orders.csv";
+orders |> filter((amount * 2.0 - 1.0) / 3.0 > 1.5 or not (qty == 0));

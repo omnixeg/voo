@@ -1,0 +1,2 @@
+# expect: E0002 E0100
+table t(a: i64) from "t.csv;

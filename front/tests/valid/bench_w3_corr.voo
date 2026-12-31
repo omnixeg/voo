@@ -1,0 +1,2 @@
+table m(x: f64, y: f64) from "corr_shifted_1e9.parquet";
+m |> agg(r: corr(x, y));

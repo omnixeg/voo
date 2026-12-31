@@ -1,0 +1,4 @@
+# expect: E0202
+table orders(id: u64, region: str, amount: f64, qty: u32) from "orders.csv";
+let a = orders;
+let a = orders;
