@@ -305,3 +305,36 @@ Both sort paths without a limit stay within 1.05x. Larger limits gain less (limi
 **Tests.** `tests/wit_component.py` (75 checks) calls the component through `wasmtime run --invoke` with WAVE-encoded arguments: `check` returns exactly the expected diagnostic codes, with spans inside the source, for every valid and invalid fixture; `run` output is byte-identical to native `voo run` on 9 queries over data with nulls, a quoted comma and an embedded newline (one program has two queries); runtime and analysis errors come back as `err`. The missing-file message is compared on its stable parts, because the path prefix and OS error code differ under WASI. The first run of this test found a real bug (no blank line between tables), which is fixed. Three seeded bugs were caught: `check` dropping its first diagnostic (38 failing checks), `run` returning only the first table (1 failing check: the two-query program), and swapped span fields (37). Clippy for the component and the 20 `front` Rust tests are clean.
 
 **Limits.** One host (wasmtime 52.0.1, `--invoke` only); no jco, Python or other embedding was tried. Results are CSV text, not Arrow. Files are read through WASI preopens, so the host must preopen the data directory. Single-threaded, no Parquet feature in the component, and no performance measurement was made.
+
+
+## Radix ordering of the output groups: tried, rejected (2026-12-31)
+
+**Question.** Is parallel grouping worth building? First, where does a group-by spend its time? Paired runs on 2,000,000 rows, grouping stage = query time minus a load of the same two columns, 7 runs per cell, one laptop with ±10-20% noise: the stage is small at low and medium key counts and large only at about 1,000,000 groups (61% of the total at 1 thread, 71% at default threads). The earlier parallel-aggregation attempt (reverted, see above) also gave no speedup, so parallel grouping was not built.
+
+**Profile.** `perf` is blocked on this machine (`perf_event_paranoid=4`), so a throwaway copy of the source with lap timers was used. Phases of `aggregate` for 1,000,000 groups at 1 thread, one run:
+
+| Phase | ms |
+|---|---|
+| key codes | 20.0 |
+| group id hashing | 80.5 |
+| counting sort | 50.9 |
+| firsts + key take + aggs | 67.0 |
+| sort groups (perm) | 82.6 |
+| final take | 26.0 |
+
+**Change tried.** The final ordering of the groups used the generic comparator even for one null-free numeric key. It was replaced by the radix sort already used for `sort`. **Gate, fixed before the run:** at 1,000,000 groups and 1 thread the group stage at least 1.10x faster, the 10-group and 1,000-group totals at most 1.05x slower, outputs identical.
+
+| Threads | Key groups | Total (ms) before -> after | Total ratio | Group stage (ms) before -> after | Stage ratio |
+|---|---|---|---|---|---|
+| 1 thread | g10 | 324.9 -> 322.8 | 1.01x | 19.3 -> 13.9 | 1.39x |
+| 1 thread | g1k | 340.5 -> 338.6 | 1.01x | 26.7 -> 22.5 | 1.19x |
+| 1 thread | g100k | 418.4 -> 401.1 | 1.04x | 79.2 -> 76.1 | 1.04x |
+| 1 thread | g1m | 842.2 -> 804.3 | 1.05x | 528.2 -> 490.8 | 1.08x |
+| default | g10 | 197.9 -> 200.9 | 0.99x | 19.4 -> 9.7 | 2.01x |
+| default | g1k | 209.6 -> 204.4 | 1.03x | 21.1 -> 22.5 | 0.94x |
+| default | g100k | 258.8 -> 278.1 | 0.93x | 75.2 -> 68.8 | 1.09x |
+| default | g1m | 794.3 -> 730.3 | 1.09x | 610.1 -> 518.4 | 1.18x |
+
+**Result: gate failed** (1,000,000 groups at 1 thread: 1.08x stage speedup against the required 1.10x). Outputs were identical in every run. The change was reverted; the gain is real but small, and the other cells moved within noise.
+
+**Tests kept.** `tests/group_diff.py` (26 checks per seed) compared the radix path with the comparison path on random data with i64 extremes, NaN, infinities, nulls, strings and multi-key groups, and checks group keys and counts for four integer columns against a plain-Python oracle; all passed for 3 seeds with the radix code in place, and three seeded bugs were caught (groups ordered descending: 16 failing checks; permutation not applied: 16; i64 sign flip dropped from the key encoding: 8). With the change reverted, the radix-versus-comparison part of the test compares the same code path with itself and proves nothing; the oracle checks remain meaningful. Clippy and the 20 Rust tests were clean after the revert.
