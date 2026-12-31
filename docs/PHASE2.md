@@ -679,3 +679,18 @@ Same script and settings as the c3b332b re-measurement above (`bench/vs_duck.py`
 | int sort | 242.3 | 191.7 | 1.26x | 1.23x |
 
 voo is still slower than DuckDB on all five queries. The string queries moved closer (string sort the most); the integer ratios changed by 0.01x-0.03x, which is within the 10-20% run-to-run noise on this machine, so no integer regression is claimed. One run per build; the figures were copied from run output (`/tmp/voo-verify/vs_summary2.txt`), not saved in the repo.
+
+
+## Custom string hasher for group-by key coding: gate missed, reverted
+
+Idea: the string-key map in `aggregate` used the default SipHash. The experiment replaced it with a hasher that mixes 8 bytes at a time with a folded 128-bit multiply. Output cannot change, since the map still compares keys.
+
+Gate, fixed before the run (1 thread, 1M rows, medians of 9 interleaved runs, two repetitions, both had to pass): string group-by on 101k keys at least 1.10x faster; group-by on 100k shared-prefix keys, on 1,000 keys, on 1M unique keys and an int group-by at most 1.05x slower; outputs identical. Result: **FAIL**. The new hasher was slower, not faster. Run output (copied from `/tmp/voo-verify/hs_summary.txt`, not saved in the repo):
+
+```
+rep 1 string group-by (101k keys)    old   464.0 ms  new   541.9 ms  old/new  0.86x  identical: True  gain 1.1: MISS\nrep 1 prefix-key group-by (100k)     old   379.3 ms  new   418.9 ms  old/new  0.91x  identical: True  cost 1.05: MISS\nrep 1 string group-by (1000 keys)    old   246.4 ms  new   235.1 ms  old/new  1.05x  identical: True  cost 1.05: ok\nrep 1 string group-by (1M unique)    old  1116.7 ms  new  1153.7 ms  old/new  0.97x  identical: True  cost 1.05: ok\nrep 1 int group-by (1000 groups)     old   218.4 ms  new   213.5 ms  old/new  1.02x  identical: True  cost 1.05: ok\nrep 1: FAIL\nrep 2 string group-by (101k keys)    old   440.9 ms  new   500.1 ms  old/new  0.88x  identical: True  gain 1.1: MISS\nrep 2 prefix-key group-by (100k)     old   379.6 ms  new   429.6 ms  old/new  0.88x  identical: True  cost 1.05: MISS\nrep 2 string group-by (1000 keys)    old   245.3 ms  new   238.2 ms  old/new  1.03x  identical: True  cost 1.05: ok\nrep 2 string group-by (1M unique)    old  1131.2 ms  new  1160.0 ms  old/new  0.98x  identical: True  cost 1.05: ok\nrep 2 int group-by (1000 groups)     old   214.8 ms  new   211.7 ms  old/new  1.01x  identical: True  cost 1.05: ok\nrep 2: FAIL\nGATE string hasher (101k-key group-by >= 1.10x; prefix, 1000-key, 1M-unique and int group-by <= 1.05x slower; identical; both reps): FAIL
+```
+
+The code change was reverted. I did not find out why a cheaper hash is slower; it is the second string-hasher attempt to end this way (see the earlier hasher experiment above), which suggests that hashing is not the bottleneck here and that cache misses on the map and on the string bytes dominate. That is an untested hypothesis.
+
+Test kept: `front/tests/hash_diff.py` (14 checks per seed) compares 5 group-by queries with a pre-change binary at 1 and 16 threads, on keys with a shared prefix, empty strings, multibyte strings, lengths that straddle 8-byte boundaries and quoted separators, and checks plain-Python oracles (counts and sums per key, sorted key order). It cannot detect a poor hash, because a hash only changes speed; the timing cases are the only check on hash quality. One seeded bug (hash depending on the key's memory address, which splits equal keys) fails 14 checks.
