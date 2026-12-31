@@ -59,11 +59,11 @@ big = pd.DataFrame({"a": rng.integers(0, 2**53, 1_000_000, dtype=np.int64).astyp
 big.to_csv(f"{d}/b.csv", index=False)
 HB = 'table b(a: u64, s: str) from "b.csv";\n'
 marks = []
-for i in range(8):
+for i in range(30):
     r, _ = run(HB + "b |> sort(a);", d)
     x = r.read_all(); n = x.num_rows; del x, r; gc.collect()
     marks.append(rss_mb())
-growth = marks[-1] - marks[2]
-check("no leak over 8 runs of a 1e6-row result (RSS growth after warmup < 40 MB)", growth < 40, f"RSS MB: {[round(m) for m in marks]}, growth {growth:.0f}")
+growth = marks[-1] - marks[9]
+check("no leak over 30 runs of a 1e6-row result (RSS growth from run 10 to run 30 < 100 MB; a real leak adds 16+ MB per run)", growth < 100, f"RSS MB: {[round(m) for m in marks]}, growth {growth:.0f}")
 shutil.rmtree(d)
 sys.exit(0 if ok else 1)
