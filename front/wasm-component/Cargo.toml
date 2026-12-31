@@ -1,0 +1,13 @@
+[package]
+name = "voo-engine-component"
+version = "0.0.1"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+voo-front = { path = ".." }
+wit-bindgen = "0.64.1"
+
+[workspace]

@@ -1,0 +1,20 @@
+package voo:engine@0.1.0;
+
+interface query {
+    record diagnostic {
+        code: string,
+        message: string,
+        start: u32,
+        end: u32,
+    }
+
+    /// Parse and type-check a program; an empty list means it is valid.
+    check: func(source: string) -> list<diagnostic>;
+
+    /// Run every query in a program against files under base-dir. Returns the result tables as CSV text.
+    run: func(source: string, base-dir: string) -> result<string, string>;
+}
+
+world engine {
+    export query;
+}

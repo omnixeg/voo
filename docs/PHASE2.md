@@ -296,3 +296,12 @@ The limit-10 queries at 1 thread passed the 5x stage gate. The script's overall 
 | default | sort(g,k) no limit | 760.0 | 748.9 | 0.99x |
 
 Both sort paths without a limit stay within 1.05x. Larger limits gain less (limit 100,000 is about 3x on the stage at 1 thread). No claim is made about parallel sort, and DuckDB's top-10 on in-memory data is still far faster than voo's total, which includes CSV loading.
+
+
+## Wasm component with a WIT interface (2026-12-31)
+
+`front/wasm-component/` is a separate crate (own `[workspace]`, not built by default) that wraps the engine as a Wasm component exporting `voo:engine/query@0.1.0`, defined in `wit/engine.wit`: `check(source) -> list<diagnostic>` (code, message, byte start and end) and `run(source, base-dir) -> result<string, string>` (CSV text for every query, separated by a blank line as in `voo run`, or an error message). Build: `cargo build --release --target wasm32-wasip2` inside that directory; it uses `wit-bindgen` 0.64.1. The file is 585,336 bytes, passes `wasm-tools validate --features component-model`, and `wasm-tools component wit` shows `voo:engine/query@0.1.0` as its only own export (the rest are WASI imports).
+
+**Tests.** `tests/wit_component.py` (75 checks) calls the component through `wasmtime run --invoke` with WAVE-encoded arguments: `check` returns exactly the expected diagnostic codes, with spans inside the source, for every valid and invalid fixture; `run` output is byte-identical to native `voo run` on 9 queries over data with nulls, a quoted comma and an embedded newline (one program has two queries); runtime and analysis errors come back as `err`. The missing-file message is compared on its stable parts, because the path prefix and OS error code differ under WASI. The first run of this test found a real bug (no blank line between tables), which is fixed. Three seeded bugs were caught: `check` dropping its first diagnostic (38 failing checks), `run` returning only the first table (1 failing check: the two-query program), and swapped span fields (37). Clippy for the component and the 20 `front` Rust tests are clean.
+
+**Limits.** One host (wasmtime 52.0.1, `--invoke` only); no jco, Python or other embedding was tried. Results are CSV text, not Arrow. Files are read through WASI preopens, so the host must preopen the data directory. Single-threaded, no Parquet feature in the component, and no performance measurement was made.
