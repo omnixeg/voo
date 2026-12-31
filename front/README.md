@@ -1,0 +1,33 @@
+# Voo front end (pipe-first design)
+
+Status: experimental. It follows `docs/PLAN.md`, not the generic grammar in the repo root. See `docs/PHASE0.md`, `docs/PHASE1.md` and `docs/PHASE2.md` for measurements, tests and known limits.
+
+## Build and run
+```bash
+cd front
+cargo build --release
+./target/release/voo check examples/report.voo        # type-check, exit 0 if ok
+./target/release/voo check --json examples/broken.voo  # structured diagnostics for tools and agents
+./target/release/voo check --fix examples/broken.voo   # prints the source with MachineApplicable fixes applied
+./target/release/voo plan examples/report.voo          # operator tree
+./target/release/voo run examples/report.voo           # executes over CSV, prints CSV
+```
+Paths in `table ... from "file.csv"` are relative to the `.voo` file. `VOO_THREADS=n` sets the thread count for the native CSV loader and filter.
+
+## Language in one example
+```
+table orders(id: u64, region: str, amount: f64, qty: u32) from "orders.csv";
+orders |> filter(amount > 5.0) |> group(region) |> agg(total: sum(amount), n: count()) |> sort(total, desc: true) |> limit(10);
+```
+`corr` of a group with a single row is `NaN`, as in DuckDB (checked on `examples/report.voo`).
+
+Stages: `filter sort limit select group agg write`. Aggregates: `sum mean min max count corr`. Types: `u32 u64 i64 f64 str bool`. Grammar: `grammar/voo.ebnf`.
+
+## Python
+`python/build_wheel.sh` builds a Linux x86_64 wheel. Then `voo.query(source, base_dir)` returns an object with `__arrow_c_stream__`, readable by pyarrow, polars and DuckDB.
+
+## Tests
+`cargo test`, plus the scripts in `tests/*.py` (they need a Python environment with duckdb, polars, pyarrow, numpy and pandas).
+
+## Limits
+CSV only. No nulls (an empty field is an empty string). Quoted fields cannot contain newlines. Sort and grouping are single-threaded. No general speed advantage over DuckDB is established.
