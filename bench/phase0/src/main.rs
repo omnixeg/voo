@@ -84,6 +84,37 @@ pub fn radix11_sort_u64_with(v: &mut Vec<u64>, buf: &mut Vec<u64>) {
     }
 }
 
+pub fn radix_bits_sort_u64(v: &mut Vec<u64>, buf: &mut Vec<u64>, bits: usize) {
+    let n = v.len();
+    let passes = 64usize.div_ceil(bits);
+    let size = 1usize << bits;
+    let mask = (size - 1) as u64;
+    let mut counts = vec![vec![0usize; size]; passes];
+    for &x in v.iter() {
+        for (p, c) in counts.iter_mut().enumerate() {
+            c[((x >> (p * bits)) & mask) as usize] += 1;
+        }
+    }
+    for (p, c) in counts.iter_mut().enumerate() {
+        if c.contains(&n) {
+            continue;
+        }
+        let mut sum = 0usize;
+        for x in c.iter_mut() {
+            let t = *x;
+            *x = sum;
+            sum += t;
+        }
+        let shift = p * bits;
+        for &x in v.iter() {
+            let b = ((x >> shift) & mask) as usize;
+            buf[c[b]] = x;
+            c[b] += 1;
+        }
+        std::mem::swap(v, buf);
+    }
+}
+
 pub struct GroupTable {
     keys: Vec<u32>,
     sums: Vec<f64>,
@@ -307,6 +338,17 @@ fn main() {
         (ms, (v[0] ^ v[n / 2] ^ v[n - 1]) as f64)
     });
     println!("{target}-voo-radix11-prealloc,sort_random_u64,{n},-,{ms:.2},{ck}");
+    for bits in [10usize, 12, 13, 16] {
+        let (ms, ck) = run3(|| {
+            let mut v = data.clone();
+            let t = Instant::now();
+            radix_bits_sort_u64(&mut v, &mut scratch, bits);
+            let ms = t.elapsed().as_secs_f64() * 1e3;
+            let v = black_box(v);
+            (ms, (v[0] ^ v[n / 2] ^ v[n - 1]) as f64)
+        });
+        println!("{target}-voo-radix{bits}g-prealloc,sort_random_u64,{n},-,{ms:.2},{ck}");
+    }
 
     let vals = gen_f64(n, 0xABCDEF12345, 0.0);
     for groups in [100u32, 1_000_000] {
@@ -399,6 +441,26 @@ mod tests {
         radix11_sort_u64_with(&mut a, &mut buf);
         b.sort_unstable();
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn radix_bits_matches_std_for_all_widths() {
+        for bits in [8usize, 10, 11, 12, 13, 16] {
+            for n in [0usize, 1, 2, 1000, 100_003] {
+                let mut a = gen_u64(n);
+                let mut b = a.clone();
+                let mut buf = vec![0u64; n];
+                radix_bits_sort_u64(&mut a, &mut buf, bits);
+                b.sort_unstable();
+                assert_eq!(a, b, "bits={bits} n={n}");
+            }
+            let mut a: Vec<u64> = (0..5000).map(|i| (i % 7) as u64 | if i % 5 == 0 { 1 << 63 } else { 0 }).collect();
+            let mut b = a.clone();
+            let mut buf = vec![0u64; 5000];
+            radix_bits_sort_u64(&mut a, &mut buf, bits);
+            b.sort_unstable();
+            assert_eq!(a, b, "bits={bits} with high bit");
+        }
     }
 
     #[test]

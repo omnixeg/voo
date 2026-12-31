@@ -61,6 +61,20 @@ The first chunked version stored chunk means as absolute values near 1e9 and rea
 - Met: all 3 kernels on native and wasm32 vs DuckDB and Polars, one script (`reproduce.sh`) reproduces the numbers, correctness cross-checked.
 - Not met: 3 separate Colab sessions (done as 3 back-to-back local runs instead), and the native sort gate fails (best radix variant is 1.19x the time of `sort_unstable`; in wasm it is 0.64x). The correlation accuracy gate is met by the chunked kernel.
 
+## Sort follow-up 2: digit width (native only, core 4, n=1e7 random u64, 5 repeats of best-of-5)
+
+| Variant | Median ms | Range ms | vs `sort_unstable` |
+|---|---|---|---|
+| std `sort_unstable` | 144.3 | 136.5 to 148.3 | 1.00x |
+| Voo radix 8-bit (prealloc) | 220.8 | 191.0 to 251.6 | 1.53x |
+| Voo radix 10-bit | 184.3 | 182.1 to 190.6 | 1.28x |
+| Voo radix 11-bit | 167.3 | 165.1 to 214.0 | 1.16x |
+| Voo radix 12-bit | 215.1 | 206.2 to 227.7 | 1.49x |
+| Voo radix 13-bit | 241.9 | 238.9 to 245.1 | 1.68x |
+| Voo radix 16-bit | 282.1 | 276.2 to 301.6 | 1.95x |
+
+Wider digits did not help: 11-bit is the fastest radix variant, and 12, 13 and 16-bit are progressively slower, so the native sort gate (ratio at most 1.0) still fails (best 11-bit: 1.16x). All widths are unit-tested against `sort_unstable` (`radix_bits_matches_std_for_all_widths`). The 11-bit variant had one slow repeat (214 ms), so its median is more reliable than its mean. These runs are separate from `results/` and were not added to the headline table; the variants will appear in `results/` the next time `reproduce.sh` runs. Untested: SIMD or software-write-combining scatter, parallel sort, and sorting (key, payload) pairs.
+
 ## Caveats (read before quoting any number)
 - Correctness vs baselines: `crosscheck.py` (n=2e6, identical inputs dumped by the Voo binary) shows sort first/mid/last, group count, group total and row count match DuckDB 2.0.1 and Polars 2.2.0. The timing runs still use different generators per side, so only this cross-check ties them together.
 - Voo kernels are simplified: sum only, u32 keys, no nulls, no strings, no multi-key sort. DuckDB and Polars do more work per row (nulls, result materialisation to Arrow).
