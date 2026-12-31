@@ -1073,6 +1073,9 @@ fn filter_keep(expr: &Expr, t: &Table) -> Result<Vec<usize>, String> {
 
 #[cfg(feature = "parquet")]
 fn pq_skip_filter(input: &Plan, expr: &Expr, base: &Path) -> Option<Result<Table, String>> {
+    if mem_mode() {
+        return None;
+    }
     std::env::var_os("VOO_PQ_SKIP")?;
     let Plan::Scan { path, cols, .. } = input else { return None };
     if !path.to_ascii_lowercase().ends_with(".parquet") {
@@ -1185,7 +1188,39 @@ fn lazy_filter_run(base: &Path, path: &str, cols: &[String], fc: &[String], rest
 // Reads a text file. Large files on Unix are read by several threads (each pread()s its own slice of one buffer) and validated
 // as UTF-8 piece by piece at newline boundaries: '\n' never occurs inside a multi-byte sequence, so the pieces are all valid
 // exactly when the whole buffer is. Any failure (including invalid UTF-8) falls back to read_to_string, so errors are unchanged.
+// In-memory files: while a MemGuard is alive on this thread, every file read is served from the map (keyed by the path as the
+// program writes it, joined to an empty base) and the disk is never consulted, so a missing file is an error, not a fallback.
+thread_local! {
+    static MEM_FILES: std::cell::RefCell<Option<std::rc::Rc<HashMap<String, String>>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub struct MemGuard;
+
+impl Drop for MemGuard {
+    fn drop(&mut self) {
+        MEM_FILES.with(|m| *m.borrow_mut() = None);
+    }
+}
+
+pub fn use_memory_files(files: std::rc::Rc<HashMap<String, String>>) -> MemGuard {
+    MEM_FILES.with(|m| *m.borrow_mut() = Some(files));
+    MemGuard
+}
+
+fn mem_mode() -> bool {
+    MEM_FILES.with(|m| m.borrow().is_some())
+}
+
+fn mem_file(full: &Path) -> Option<Result<String, String>> {
+    MEM_FILES.with(|m| {
+        m.borrow().as_ref().map(|files| files.get(full.to_str().unwrap_or("")).cloned().ok_or_else(|| format!("cannot read {}: not among the provided files", full.display())))
+    })
+}
+
 fn read_text(full: &Path) -> Result<String, String> {
+    if let Some(r) = mem_file(full) {
+        return r;
+    }
     #[cfg(unix)]
     if let Some(s) = read_text_par(full) {
         return Ok(s);
@@ -1247,6 +1282,9 @@ fn read_text_par(full: &Path) -> Option<String> {
 fn load(base: &Path, path: &str, cols: &[String]) -> Result<Table, String> {
     let full = if Path::new(path).is_absolute() { Path::new(path).to_path_buf() } else { base.join(path) };
     if full.extension().is_some_and(|e| e.eq_ignore_ascii_case("parquet")) {
+        if mem_mode() {
+            return Err("Parquet input is not available for in-memory files".into());
+        }
         return load_parquet(&full, cols);
     }
     let text = read_text(&full)?;
@@ -2094,6 +2132,9 @@ fn exec_plan(plan: &Plan, base: &Path) -> Result<Table, String> {
         Plan::Write { input, path } => {
             let t = exec_plan(input, base)?;
             let full = if Path::new(path).is_absolute() { Path::new(path).to_path_buf() } else { base.join(path) };
+            if mem_mode() {
+                return Err("write is not available when running on in-memory files".into());
+            }
             std::fs::write(&full, to_csv(&t)).map_err(|e| format!("cannot write {}: {}", full.display(), e))?;
             Ok(t)
         }

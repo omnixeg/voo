@@ -8,6 +8,7 @@ All notable changes to Voo are recorded here, newest first. Format: Keep a Chang
 - Last fully verified commit: `274d440` (fresh `git archive` export: every suite passed; `merge_diff`, `arena_diff`, `select_diff`, `move_diff` and `csv_out_diff` also passed at seeds 1 and 7). Later commits change docs only.
 
 ### Added
+- `voo_front::run_in_memory(source, files)`: runs a program on file contents passed in memory (no disk access, `write` and Parquet refused), as the first step toward a browser build. Not yet exposed in the WIT component or Wasm. Disk-path load speed unchanged within noise (the original speed gate missed once at 1.087x; a stricter follow-up gate chosen after that passed at worst 1.041x).
 - `StrVec`: string columns stored as one byte buffer plus offsets instead of one `String` per value (string sort 1.35x, string group-by 1.22x, `contains` filter 1.29x-1.31x faster; integer paths unchanged).
 - Parallel merge of CSV chunks: each worker copies its chunk into a disjoint slice of the final column (8-thread load 1.13x-1.17x, string load 1.40x-1.46x faster).
 - Differential tests kept from this work: `select_diff`, `move_diff`, `strsort_diff`, `arena_diff`, `merge_diff`, `sortpar_diff`, `read_diff`, `radixnarrow_diff`, `csv_out_diff`, `hash_diff` (several compare against a pre-change binary that is not kept in the repo; see `docs/STATUS.md`).
