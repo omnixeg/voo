@@ -18,8 +18,8 @@
 | Item | Value | Source, date |
 |---|---|---|
 | Latest versions | Arrow 27.0.0 (2026-12-21); arrow-rs 60.3.0 (2026-12-26); Parquet format 2.14.0 (2026-09-11); Lance 15.0.0 (2026-11-30); Vortex 0.99.0 (2026-12-23); ORC 2.3.1 (2026-07-16) | GitHub releases and crates.io APIs, read 2026-12-30 |
-| Write throughput | Vortex 1954 MB/s; Parquet 1030 MB/s; Lance 633 MB/s | bench.vortex.dev (vendor), 2026-12-30 |
-| Scan throughput | Vortex 14.84 GB/s; Parquet 3.63 GB/s; Lance 3.20 GB/s. Headline geomean ratios to Parquet: Vortex 6.41x, Lance 1.45x. | same. The page mixes aggregate throughput and geomean ratios, so they don't map one-to-one. |
+| Write throughput | Vortex 1953 MB/s; Parquet 1029 MB/s; Lance 635 MB/s (re-verified 2026-12-31) | bench.vortex.dev (vendor), 2026-12-30 |
+| Scan throughput | Vortex 14.50 GB/s; Parquet 3.65 GB/s; Lance 3.20 GB/s. Headline geomean ratios to Parquet: Vortex 6.40x, Lance 1.46x. (Re-verified 2026-12-31; the live page drifts.) | same. The page mixes aggregate throughput and geomean ratios, so they don't map one-to-one. |
 | Total size, benchmark set | vortex-compact 1,512 MB; vortex 1,866 MB; Parquet zstd 2,075 MB; Parquet snappy 2,978 MB; Lance 3,727 MB; Arrow IPC 14,619 MB | same |
 | Random access | Vortex 1.22 ms; Parquet 46.96 ms; Lance 2.00 ms; Arrow 3.64 ms | vortex.dev (vendor), 2026-12-30. Column mapping inferred from the stated 38x and 64%. |
 | ClickBench | Vortex 38.29 ms; Parquet 60.00 ms; Lance 558.37 ms | vortex.dev (vendor), 2026-12-30 |

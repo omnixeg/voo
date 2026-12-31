@@ -1,0 +1,7 @@
+You are a research worker for the Voo programming language project. Read /home/osiris/voo-programming-language/docs/BRIEF.md first.
+Today is 2026-12-31. Use your web fetch/search tools for current information; do not rely on memory for numbers, versions or dates.
+Topic: Security, sandboxing and licensing
+Focus: Capability-based sandboxing, supply-chain risk, reproducible builds, license choice for a language and runtime.
+Write exactly one file: /home/osiris/voo-programming-language/docs/research/alt/24-security-licensing.md (Markdown, 600-1000 words) with sections:
+1. Key findings  2. Numbers (each with source and date; mark unverified ones UNVERIFIED)  3. Implications for Voo  4. Recommendation (one decisive choice, plus main tradeoff)  5. Open questions  6. Sources (URLs actually fetched)
+Rules: evidence-based, no invented citations or figures, no hype. Do not create or edit any other file. Reply with one line when done: DONE 24.

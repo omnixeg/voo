@@ -19,7 +19,7 @@ Research date: 2026-12-30. WebSearch failed with gateway errors for the whole se
 | WASM fixed-width SIMD, first version | Chrome 91, Firefox 89, Safari 16.4, Node 16.4, Wasmtime 0.33, Wasmer 2.0; Wasm3 none | WebAssembly features.json, fetched 2026-12-30 |
 | WASM relaxed SIMD, first version | Chrome 114, Firefox 145, Safari 27.3, Node 21.0, Wasmtime 15, Wasmer 7.1; wazero none | same |
 | simdjson claims | minify up to 20 GB/s; UTF-8 validation 14-45 GB/s; NDJSON 6 GB/s | simdjson README, fetched 2026-12-30; vendor claim, hardware UNVERIFIED |
-| simdjson vs Serde, twitter.json into native structs | 5.11 vs 1.85 GB/s | README chart text, same date; vendor claim, hardware UNVERIFIED |
+| simdjson vs Serde, twitter.json into native structs | 5.52 vs 1.90 GB/s (re-verified 2026-12-31) | README chart text, same date; vendor claim, hardware UNVERIFIED |
 | LASX vs LSX kernel | about 5% slower overall, 14% in stage 1 | simdjson implementation-selection doc, undated |
 | Releases | Highway 1.4.0 (2026-04-23); simdjson v5.6.0 (2026-12-26) | GitHub release APIs |
 | Lane ceiling at 512-bit | 16 lanes of 32-bit (512/32, arithmetic not a benchmark) | derived |
