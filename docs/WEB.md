@@ -1,0 +1,42 @@
+# Reaching web apps and agents: what exists, what does not
+
+Facts below were measured or read from the repo on 2026-12-31 (commit a58bfe3 code). Nothing here is a benchmark of browser performance: no browser build has been run.
+
+## What exists today
+
+| Surface | State | Evidence |
+|---|---|---|
+| Native CLI `voo check / plan / run` | works, Linux tested | 1,345,360 bytes (release build with the huge-page allocator) |
+| Wasm command build (wasm32-wasip1) | works under wasmtime; parity suite `wasm_parity.py` passes | 712,849 bytes |
+| WIT component `voo:engine@0.1.0` (`front/wasm-component/wit/engine.wit`) | validated, 75 checks in `wit_component.py` | exports `check(source) -> list<diagnostic>` and `run(source, base-dir) -> result<string, string>` (CSV text) |
+| C library + Arrow C stream / PyCapsule export | works, tested under glibc heap checking | `libvoo_front.so` 1,290,704 bytes |
+| Python wheel (host and manylinux_2_28) | works on Linux | `front/python/` |
+| Agent diagnostics `voo check --json` | works | sample below |
+
+`check --json` for a query that uses an unknown column:
+
+```
+{"version":1,"file":"q.voo","ok":false,"error_count":1,"diagnostics":[{"code":"E0201","severity":"error","message":"unknown column `b`","span":{"start":42,"end":43,"line":2,"col":13,"end_line":2,"end_col":14},"notes":["available columns: a"],"fix":null}]}
+```
+
+Diagnostics carry a code, a span, notes with the available columns, and an optional fix, which suits tool use by agents.
+
+## What does not exist
+
+- No browser build or JavaScript/npm package. The `wasm32-unknown-unknown` target is installed on this machine but nothing has been built for it.
+- The WIT `run` takes a `base-dir` and reads files, so in a browser it needs either a WASI file-system shim or a new entry point that takes the data (bytes or an Arrow stream) directly.
+- The Wasm build reads the whole file with the serial path (the parallel read is Unix-only) and uses no threads.
+- No server mode, no MCP server, no tool definitions for LLMs, no language server, no playground.
+- No macOS or Windows binaries or wheels.
+- No browser performance numbers of any kind.
+
+## Candidate next steps (not started; each would need a gate set before it runs)
+
+1. A `run`-style entry point that takes CSV bytes and returns CSV or an Arrow IPC stream, so a browser or Worker needs no file system. Gate idea: a differential test against the native binary on the same inputs.
+2. A JavaScript wrapper over the component or a wasm32-unknown-unknown build, run in a headless browser in CI. Gate idea: results identical to native for the existing example queries; report payload size and load time as measurements, not claims.
+3. A small agent-facing description of the language and `check --json` (a tool schema file or MCP wrapper). Gate idea: an LLM-written query set run through `check` to measure how often the first attempt validates, reported as measured.
+4. Server mode (HTTP, one endpoint) only if a user needs it.
+
+## About the delegated research
+
+Fifty topic prompts (browser packaging, threads, formats, MCP, agent tooling, benchmarking and others) were run through opencode with a generic model that cannot browse. Its answers came from model memory and contain errors (one example: it described `jco` as a Rust-to-Wasm transpiler, but `jco` transpiles components to JavaScript). They are unverified, were kept outside the repo, and none of their content is used in this document. An earlier attempt to run 54 research subagents returned no results.
