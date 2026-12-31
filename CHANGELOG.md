@@ -5,7 +5,7 @@ All notable changes to Voo are recorded here, newest first. Format: Keep a Chang
 ## [Unreleased] - 2026-12-31
 
 ### Verification
-- Last fully verified commit: `a58bfe3` (fresh `git archive` export: every suite passed; `merge_diff`, `arena_diff`, `select_diff`, `move_diff` and `csv_out_diff` also passed at seeds 1 and 7). Later commits change docs only.
+- Last fully verified commit: `274d440` (fresh `git archive` export: every suite passed; `merge_diff`, `arena_diff`, `select_diff`, `move_diff` and `csv_out_diff` also passed at seeds 1 and 7). Later commits change docs only.
 
 ### Added
 - `StrVec`: string columns stored as one byte buffer plus offsets instead of one `String` per value (string sort 1.35x, string group-by 1.22x, `contains` filter 1.29x-1.31x faster; integer paths unchanged).
