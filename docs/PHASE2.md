@@ -829,3 +829,11 @@ rep 1 string group-by          old   318.1 ms  new   306.1 ms  old/new  1.04x  i
 ```
 
 The change was reverted. Not gated and therefore not claimed as a reason to keep it: the binary was 1,013,784 bytes against 1,241,024 (18% smaller), build time was 11 s, and clippy, the 20 Rust tests, the diff suites, FFI/capsule under heap checking and Wasm parity all passed with it. If binary size matters for the "lightest" goal, a size gate set beforehand could justify the profile on its own. The speed effect is small (about 1.0x-1.07x, within the 10-20% run-to-run noise).
+
+## Parallel file read and UTF-8 check: prototype missed its bar (not built)
+
+Question: can the serial file read and UTF-8 check (about 29 ms of the 8-thread load, see the load profile above) be shortened? A throwaway prototype outside the repo (69.7 MB CSV with multibyte characters, medians of 11 interleaved runs) compared `read_to_string` with `fs::read` followed by UTF-8 validation split across 8 threads at newline boundaries (a newline is ASCII, so it cannot fall inside a multi-byte character). Bar, fixed before the run: at least 1.50x faster with identical accept and reject results.
+
+Result: **bar missed, nothing built.** `read_to_string` 38.8 ms, parallel validation 27.7 ms, ratio 1.40x. Both versions accepted the good file and rejected a copy with one corrupted byte. The remaining time is mostly the kernel read of the file, which validation threads do not touch. Figures were copied from run output, not saved in the repo.
+
+Note on process: four read-only research agents were requested in parallel earlier in this session (parallel aggregation and sort design, what DuckDB and Polars do, an honest feasibility assessment, an exec.rs audit). Their calls returned no result and no output files, so they most likely never ran; none of their findings are used anywhere in this document. The research and experiments here were done directly.

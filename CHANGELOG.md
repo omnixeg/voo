@@ -20,6 +20,7 @@ All notable changes to Voo are recorded here, newest first. Format: Keep a Chang
 
 ### Tried and reverted (details and numbers in `docs/PHASE2.md`)
 - Release profile with fat LTO and `codegen-units = 1` (speed gate missed: only 2 of 5 queries 1.05x faster; the binary was 18% smaller, which was not gated), owned gather for sort and top-k, buffered `to_csv`, a custom string hasher (1.8x-1.9x slower than SipHash even in isolation), reserving column size before the chunk merge, a hand-written CSV integer parser prototype (not built).
+- Parallel file read and UTF-8 check: prototype 1.40x faster against a 1.50x bar, not built.
 
 ### Known gaps
 - Voo is slower than DuckDB 2.0.1 on all five benchmark queries: 1.2x-2.6x at 1 thread and 2.5x-4.1x at 4 and 8 threads, with identical outputs. No general speed advantage is established and "100x" is not supported by any measurement.
