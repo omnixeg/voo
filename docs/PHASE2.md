@@ -593,3 +593,13 @@ Finding: `Plan::Select` cloned every selected column although it owns the table.
 Gate, fixed before the run (1 thread, 1M rows, medians of 9 interleaved runs): `select` over a string column at least 1.25x faster than the old binary; other selects at most 1.05x slower; outputs identical. Result: PASS. Old/new: string only 1.55x (363.7 -> 234.0 ms), numeric only 1.10x (126.6 -> 114.8 ms), both columns 1.49x (406.7 -> 272.3 ms), outputs identical. These figures were copied from run output (`/tmp/voo-verify/sel_summary.txt`), which is not saved in the repo.
 
 Test: `front/tests/select_diff.py` compares 17 select queries at 1 and 16 threads with the pre-change binary and checks three against a plain-Python oracle (values, order, nulls). Seeded bug 1 (validity masks dropped for moved columns) is caught (18 failures). Seeded bug 2 (a duplicated column taking the validity of column 0) was NOT caught by the first version of the test, because no query duplicated a nullable column that sits after another column. `select(n, id, n)`, `select(v, s, v)` and `select(n, s, v, n)` were added after finding this by hand; re-running bug 2 with the extended test gives 7 failures, so it is now caught. The good build passes at seeds 1 and 7 (37 checks at seed 1).
+
+## Owned gather (`take_unique`) for sort, filter and limit: gate missed, reverted
+
+Idea: `sort`, `filter`, `limit` and top-k gather rows with an index list that has no repeats, so string columns could be moved out of the owned table instead of cloned.
+
+Gate, fixed before the run (1 thread, 1M rows, medians of 9 interleaved runs): string sort + gather at least 1.08x faster; int sort, string filter and string limit at most 1.05x slower; outputs identical. Result: **FAIL**. Old/new: string sort 1113.1 -> 1049.4 ms (1.06x, below the 1.08x gate), int sort 0.97x, string filter 1.09x, string limit(500000) 1.17x; outputs identical. The figures were copied from run output (`/tmp/voo-verify/mv_summary.txt`), not saved in the repo. Run-to-run noise on this machine is 10-20%, so 1.06x does not separate the change from noise.
+
+The code change was reverted. The filter and limit gains were not part of the gate, so they are not claimed; a retry would need its own gate for those paths and a repeat run.
+
+Test kept: `front/tests/move_diff.py` (20 queries at 1 and 16 threads against the pre-change binary, plus 3 plain-Python oracle checks; 43 checks per seed). Its first version spelled descending sorts wrongly and silently tested only ascending sorts; fixed to `sort(s, desc: true)`. Seeded bugs against the experimental code were caught (reversed string gather: 39 failures, validity not gathered: 35 failures) before the revert.
