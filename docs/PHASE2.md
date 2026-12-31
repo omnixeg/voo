@@ -888,3 +888,18 @@ rep 1 load k,g, 8 threads        old    68.1 ms  new    54.4 ms  old/new  1.25x 
 ```
 
 Test: `front/tests/read_diff.py` (85 checks per seed) uses a 1.49 MB file so the parallel path runs, and compares stdout, stderr and exit code with a pre-change binary at 1, 2, 3, 8 and 16 threads for 16 file variants (valid, no trailing newline, CRLF, a truncated multi-byte sequence at EOF, header only, empty, a missing file, and an invalid byte at nine positions including chunk boundaries), plus a round-trip oracle and a rejection oracle. Seeded bugs: validating only the first piece fails 22 `read_diff` checks (0 in `arena_diff`). Swapped read offsets fail only 1 `read_diff` check and 0 in `arena_diff`, because the swap makes the last chunk read past the end of the file, which triggers the serial fallback; so that bug is mostly masked by design and is NOT evidence that offset errors would be caught. Also passing in the run: clippy (default and parquet), 20 Rust tests, the other suites listed in the run, FFI under heap checking and Wasm parity (Wasm uses the serial path). A full fresh-export verification is recorded in STATUS.md once it finishes.
+
+
+## DuckDB comparison at 8 threads each after the parallel read (laptop, 24 cores, at 29e88b7; `front/` identical to 6620acf)
+
+Same script and settings as the previous 8-thread table (`BENCH_T=8 python bench/vs_duck.py`), 1M rows, DuckDB 2.0.1 reading the CSV inside each timed query, medians of 7 interleaved runs, outputs identical in every case. One run; figures copied from run output (`/tmp/voo-verify/vs8b_summary.txt`), not saved in the repo.
+
+| Query | voo / DuckDB (ms) | voo / DuckDB |
+|---|---|---|
+| string group-by (101k groups) | 203.6 / 62.0 | 3.28x |
+| string sort | 398.3 / 169.8 | 2.35x |
+| string contains filter | 78.0 / 38.2 | 2.04x |
+| int group-by (1000 groups) | 73.0 / 36.1 | 2.02x |
+| int sort | 162.6 / 62.7 | 2.59x |
+
+Previous 8-thread ratios (after the parallel sort, before the parallel read): string group-by 3.37x, string sort 2.51x, string contains filter 2.24x, int group-by 2.54x, int sort 3.20x. Run-to-run noise on this machine is 10-20%, so only large differences mean anything.
