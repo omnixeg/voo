@@ -38,7 +38,7 @@ pub fn radix_sort_u64_with(v: &mut Vec<u64>, buf: &mut Vec<u64>) {
         for &x in v.iter() {
             count[((x >> shift) & 0xFF) as usize] += 1;
         }
-        if count.iter().any(|&c| c == n) {
+        if count.contains(&n) {
             continue;
         }
         let mut sum = 0usize;
@@ -65,7 +65,7 @@ pub fn radix11_sort_u64_with(v: &mut Vec<u64>, buf: &mut Vec<u64>) {
         }
     }
     for p in 0..6 {
-        if counts[p].iter().any(|&c| c == n) {
+        if counts[p].contains(&n) {
             continue;
         }
         let mut sum = 0usize;
