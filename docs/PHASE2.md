@@ -1012,3 +1012,18 @@ GATE parallel to_csv (int sort 8T >= 1.25x, string sort 8T >= 1.05x; int sort 1T
 ```
 
 Test: the existing `csv_out_diff.py` (34 checks per seed) already runs at 1 and 16 threads on 4,000 rows, so the parallel path is exercised; `threads_parity.py` also covers it. Seeded bugs: parts joined in reverse order fails 14 `csv_out_diff` and 6 `threads_parity` checks; each range dropping its last row fails 14 and 6. Also passing in the run: clippy (default and parquet), 20 Rust tests, all other diff suites, FFI and capsule under heap checking, Wasm parity. A full fresh-export verification is recorded in STATUS.md once it finishes.
+
+
+## DuckDB comparison at 8 threads each after the parallel `to_csv` (laptop, 24 cores, at e650f70; `front/` identical to 41961b0)
+
+Same script and settings as the previous 8-thread table (`BENCH_T=8 python bench/vs_duck.py`), 1M rows, DuckDB 2.0.1 reading the CSV inside each timed query, both tools writing the full result to a file, medians of 7 interleaved runs, outputs identical in every case. One run; figures copied from run output (`/tmp/voo-verify/vs8c_summary.txt`), not saved in the repo.
+
+| Query | voo / DuckDB (ms) | voo / DuckDB |
+|---|---|---|
+| string group-by (101k groups) | 195.0 / 69.3 | 2.81x |
+| string sort | 330.8 / 158.9 | 2.08x |
+| string contains filter | 71.1 / 33.0 | 2.15x |
+| int group-by (1000 groups) | 75.0 / 30.7 | 2.44x |
+| int sort | 132.5 / 53.0 | 2.50x |
+
+Previous 8-thread ratios (after the parallel read, before the parallel `to_csv`): string group-by 3.28x, string sort 2.35x, string contains filter 2.04x, int group-by 2.02x, int sort 2.59x. Run-to-run noise on this machine is 10-20%, so only large differences mean anything.

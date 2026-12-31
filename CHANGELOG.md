@@ -27,6 +27,7 @@ All notable changes to Voo are recorded here, newest first. Format: Keep a Chang
 - Parallel string key coding for group-by: prototype 1.20x faster on 101k keys against a 1.50x bar, not built.
 
 ### Known gaps
+- At 8 threads each, after the parallel `to_csv` (e650f70, outputs identical): string group-by (101k groups) 2.81x, string sort 2.08x, string contains filter 2.15x, int group-by (1000 groups) 2.44x, int sort 2.50x (voo / DuckDB). See PHASE2.md.
 - At 8 threads each, after the parallel read (29e88b7, outputs identical): string group-by (101k groups) 3.28x, string sort 2.35x, string contains filter 2.04x, int group-by (1000 groups) 2.02x, int sort 2.59x (voo / DuckDB). See PHASE2.md.
 - At 8 threads each, after the parallel sort (c71b2cd, outputs identical): string group-by (101k groups) 3.37x, string sort 2.51x, string contains filter 2.24x, int group-by (1000 groups) 2.54x, int sort 3.20x (voo / DuckDB). See PHASE2.md.
 - Voo is slower than DuckDB 2.0.1 on all five benchmark queries: 1.2x-2.6x at 1 thread and 2.5x-4.1x at 4 and 8 threads, with identical outputs. No general speed advantage is established and "100x" is not supported by any measurement.
