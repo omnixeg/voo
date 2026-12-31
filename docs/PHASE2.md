@@ -457,3 +457,19 @@ Both sort paths without a limit stay within 1.05x. Larger limits gain less (limi
 **Result: gate failed.** At default threads the `sort(k)` stage ratio was 0.97x, so the parallel path made no measurable difference inside the executor although the prototype was faster. I did not find out why. A later check in a throwaway copy with lap timers confirmed the parallel path did run (8 threads chosen at default settings): the radix-plus-merge phase took a median of 131.6 ms over 3 runs against 137.4 ms for the single-threaded radix with `VOO_NO_PSORT=1`, about 1.04x, far less than the prototype showed. One untested guess: the prototype repeated the sort in one process, so its allocator was warm, while the executor sorts once in a fresh process and pays page faults for every new buffer. Outputs were identical in every run. The change was reverted.
 
 **Tests kept.** `tests/psort_diff.py` (96 checks per seed) sorts six columns (narrow range, 31-bit, i64 extremes, small ties, f64 with repeated values, u64 near the top), ascending and descending, with a plain-Python stable order as oracle, at 1, 2, 3, 5, 6, 7 and 8 threads, plus tiny tables and the default threshold and thread count. It passed for 2 seeds with the change in place and passes on the reverted code; the thread and `VOO_PSORT_MIN` settings are ignored after the revert, so those cases then repeat the same check. Three seeded bugs in the changed code were caught (ties going to the later chunk: 76 failing checks; odd leftover chunk placed first: 47; each chunk dropping its last row: 84). Clippy and the 20 Rust tests were clean after the revert.
+
+
+## Second machine: Colab CPU runtime (2026-12-31)
+
+One CPU session was created with the Colab CLI, the release binary was uploaded (it was built from this branch with the home directory remapped out of its embedded paths, and `strings` found no username in it; sha256 starts 5e5885d0b031021d), and a script generated its own data on the VM. Nothing else was uploaded. The session was stopped afterwards, and a later check showed no active sessions. The compute-unit balance read 200.00 before and after; the usage rate shown while the session was up was 0.08/hr.
+
+**Machine.** Intel(R) Xeon(R) CPU @ 2.20GHz, 2 cores, Python 3.13.18, DuckDB 1.3.2 (the local runs used DuckDB 2.0.1). 1,000,000 rows, 3 columns, voo at 1 thread, median of 7 runs.
+
+| Query | voo, whole process incl. CSV load (ms) | DuckDB, in-memory query only (ms) | voo / DuckDB |
+|---|---|---|---|
+| group-by 1000 groups | 308.1 | 12.5 | 24.68x |
+| global corr | 294.0 | 11.6 | 25.40x |
+| sort k | 355.6 | 104.8 | 3.39x |
+| filter + top 10 | 305.7 | 13.7 | 22.36x |
+
+**How to read this.** These ratios are not a fair head-to-head and must not be quoted as a speed result. The voo time includes starting the process, parsing the CSV and writing output; the DuckDB time covers a query on a table that was loaded beforehand, so most of the 22x to 25x gaps are the CSV parse that DuckDB did not pay in the timed part. The sort row (CPU-heavy on both sides) is the closest comparison and still shows voo behind. The method differs from the local DuckDB comparison earlier in this document, so the ratios cannot be compared with it. One VM, one session, a different DuckDB version, and the machine is a shared 2-core instance. The point of the run is that the binary built here starts and gives correct output on a different machine and OS image; the script asserted a zero exit status for every voo run, but output values were not compared with DuckDB on the VM.
