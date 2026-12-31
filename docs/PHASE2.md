@@ -633,3 +633,13 @@ Script: `bench/vs_duck.py <path to voo binary>` (needs duckdb, numpy and pandas;
 | int sort | 234.2 | 190.4 | 1.23x |
 
 voo is slower than DuckDB on all five queries. This is a different query set and data from the earlier laptop measurements (different columns, two aggregates, full result written), so these ratios are not directly comparable with the earlier ones, and no improvement or regression is claimed from the difference. The figures were copied from run output (`/tmp/voo-verify/vs_summary.txt`), not saved in the repo.
+
+## Buffered `to_csv` (no per-cell allocation): gate missed, reverted
+
+Idea: `to_csv` allocated a `String` per cell (`fmt`), another when quoting, and a `Vec<String>` per row that it joined. The experiment wrote every cell straight into one output buffer, with byte-identical output.
+
+Gate, fixed before the run (1 thread, 1M rows, full result written to a file, medians of 9 interleaved runs, two independent repetitions, both had to pass): int sort at least 1.15x faster; string sort at least 1.10x faster; int and string group-by at most 1.05x slower; outputs identical. Result: **FAIL** on both repetitions. Old/new: int sort 1.11x and 1.10x (317.5 -> 286.8 and 315.1 -> 286.4 ms), string sort 1.02x and 1.04x (1075.3 -> 1050.7 and 1086.6 -> 1045.0 ms), string group-by 1.03x and 1.03x, int group-by 1.01x and 1.04x, outputs identical. The figures were copied from run output (`/tmp/voo-verify/csv_summary.txt`), not saved in the repo.
+
+The code change was reverted. The 1.10x-1.11x int sort gain is below the gate and is not claimed; most of the time in these queries is not in the output formatting.
+
+Test kept: `front/tests/csv_out_diff.py` (16 queries at 1 and 16 threads against a pre-change binary, comparing stdout, stderr, exit code and files written by `write`, plus 2 plain-Python oracle checks using `csv.writer`; 34 checks per seed). Seeded bugs against the experimental code were caught before the revert: strings never quoted (19 failures), embedded quotes not doubled (19), null cells printing the stored default (21).
