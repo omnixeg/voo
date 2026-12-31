@@ -1,6 +1,6 @@
 # Voo project status (2026-12-31)
 
-Branch `voo-phases-0-2` holds 33 local commits on top of `main` (7fcd008). Nothing is pushed. Two designs exist side by side: the pipe-first one in `front/` (follows `docs/PLAN.md`) and the generic imperative one another session left in the repo root (`grammar/voo.ebnf`, `src/main.rs`). Which one wins is undecided; this branch does not touch the root files.
+Branch `voo-phases-0-2` holds 50 local commits on top of `main` (7fcd008). Nothing is pushed. Two designs exist side by side: the pipe-first one in `front/` (follows `docs/PLAN.md`) and the generic imperative one another session left in the repo root (`grammar/voo.ebnf`, `src/main.rs`). Which one wins is undecided; this branch does not touch the root files.
 
 ## Where things are
 | Path | What |
@@ -19,19 +19,21 @@ cd front && cargo build --release
 Tests: `cd front && cargo test`, plus `tests/*.py` (need a Python env with duckdb, polars, pyarrow, numpy, pandas).
 
 ## Verified state
-All of the following passed on a fresh `git archive` export of commit ac6007f (later commits, if any, only changed docs): clippy clean; 20 Rust tests in `front` and 7 in `bench/phase0`; `nulls.py` 32 (includes `mutate`, `is_null` and expression aggregates), `e2e.py` 12, `distributions.py` 40, `threads_parity.py` 40, `quoted.py` 10, `arrow_ffi.py` 13 and `pycapsule.py` 8 (both also under glibc heap checking), `wasm_parity.py` 10, installed-wheel test 5. Fixtures: 23 valid and 35 invalid programs. Research URLs: 393 of 403 resolve, 8 are GitHub API rate limits, 2 are extraction artifacts.
+**Latest full check:** a fresh `git archive` export of commit 7f6172a was built from scratch and passed: clippy 0 warnings in `front` (default, `parquet`, `parquet-zstd`) and in `bench/phase0`; 20 Rust tests in `front` (default and `parquet`) and 7 in `bench/phase0`; `count_only.py` 5, `vec_diff.py` 10, `nulls.py` 32, `e2e.py` 12, `distributions.py` 0 failures, `threads_parity.py` 40, `quoted.py` 9, `quoted_nl.py` 21, `strfn.py` 46, `topk.py` 36, `group_diff.py` 26, `arrow_ffi.py` 13, `pycapsule.py` 8, `wasm_parity.py` 10, `parquet.py` 54 (with the zstd binary), `wit_component.py` 75. The manylinux wheel was checked separately in a glibc 2.28 container (see PHASE2.md); `wheel_test.py` was not part of that export run. The paragraph below is the older record from commit ac6007f, kept for its details; later code commits are covered by this paragraph: clippy clean; 20 Rust tests in `front` and 7 in `bench/phase0`; `nulls.py` 32 (includes `mutate`, `is_null` and expression aggregates), `e2e.py` 12, `distributions.py` 40, `threads_parity.py` 40, `quoted.py` 10, `arrow_ffi.py` 13 and `pycapsule.py` 8 (both also under glibc heap checking), `wasm_parity.py` 10, installed-wheel test 5. Fixtures: 23 valid and 35 invalid programs. Research URLs: 393 of 403 resolve, 8 are GitHub API rate limits, 2 are extraction artifacts.
 
 ## Honest limits
 - No general speed advantage over DuckDB is established. On 1e6 rows at one thread each, `voo run` took 0.95x of DuckDB's time on group-by, 1.13x on global corr, 1.23x on sort and 1.75x on filter + top 10; ratios carry 10 to 20% noise (one laptop, browser open). The earlier Phase 0 hypothesis that a hand-written radix sort beats a comparison sort did not hold: the best variant is about 1.16x the time of Rust `sort_unstable`.
-- Not built: parallel sort and grouping; predicate pushdown into the scan (measured in PHASE2.md; blocked on an error-semantics decision); a non-Linux wheel (a manylinux_2_28 x86_64 wheel builds with `front/python/build_manylinux.sh`).
-- Tried and reverted: parallel aggregation (correct, no speedup); reserving capacity when concatenating loader chunks (no speedup, and the leak check then failed).
+- Not built: parallel sort and parallel grouping (a radix ordering of the output groups was tried and reverted: 1.08x against a 1.10x gate); Parquet row-group skipping, and zstd Parquet in Wasm builds; predicate pushdown into the scan (measured in PHASE2.md; blocked on an error-semantics decision); a non-Linux wheel (a manylinux_2_28 x86_64 wheel builds with `front/python/build_manylinux.sh`).
+- Tried and reverted: parallel aggregation (correct, no speedup); radix ordering of output groups (1.08x at 1M groups, gate 1.10x); reserving capacity when concatenating loader chunks (no speedup, and the leak check then failed).
 - 103 claims across the research reports are still marked UNVERIFIED; 120 sampled claims were fact-checked (114 confirmed).
 
 ## Decisions waiting for you
 1. Grammar: pipe-first (`front/grammar/voo.ebnf`) or the generic one (`grammar/voo.ebnf`).
 2. The six owner decisions at the end of `docs/PLAN.md`. Decision 2 (Wasm-first or native-first) can use the Phase 0 and wasip2 numbers.
 3. Whether to push the branch to `omnixeg/voo`.
-4. Next build item: parallel grouping, Parquet, or a custom WIT interface.
+4. Whether pushdown may skip validating values in rejected rows (PHASE2.md, predicate pushdown section).
+5. Next build item. Parquet (feature `parquet`, `parquet-zstd`), string functions, top-k, quoted newlines, the WIT component and the manylinux wheel now exist; open: a macOS or Windows wheel, parallel grouping, Parquet row-group skipping.
+6. The Colab CLI is installed but not signed in; `! colab sessions` prints a sign-in URL that only you can approve.
 
 ## Commits on this branch
 Run `git log --oneline main..HEAD` for the current list. It is not copied here because each commit that updated this file would make the copy stale.
