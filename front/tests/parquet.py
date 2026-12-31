@@ -1,6 +1,7 @@
 import csv, io, os, shutil, subprocess, sys, tempfile
 import numpy as np, pandas as pd, pyarrow as pa, pyarrow.parquet as pq, duckdb
 BIN, BIN_NOPQ = sys.argv[1], sys.argv[2]
+BIN_Z = sys.argv[3] if len(sys.argv) > 3 else None
 d = tempfile.mkdtemp(prefix="voo-pqt-", dir=os.path.expanduser("~/.cache"))
 bad = 0
 def check(ok, label, extra=""):
@@ -53,7 +54,12 @@ ref = voo(BIN, DC, QS[0])
 got = voo(BIN, f'table t({COLS}) from "p_none.parquet";\n', QS[0])
 check(got == ref and ref[0] == 0, "uncompressed parquet matches csv")
 r = voo(BIN, f'table t({COLS}) from "p_zstd.parquet";\n', QS[0])
-check(r[0] != 0 and "panicked" not in r[2], "zstd file is rejected without a panic", r[2].strip()[:80])
+check(r[0] != 0 and "panicked" not in r[2], "zstd file is rejected without a panic (build without parquet-zstd)", r[2].strip()[:80])
+if BIN_Z:
+    for k, q in enumerate(QS):
+        ref = voo(BIN, DC, q)
+        got = voo(BIN_Z, f'table t({COLS}) from "p_zstd.parquet";\n', q, "16" if k % 2 else "1")
+        check(ref[0] == 0 and got == ref, f"zstd parquet matches csv, q{k} (build with parquet-zstd)", (got[2] or "")[:80])
 
 con = duckdb.connect()
 row = con.sql(f"select count(*), sum(i), min(i), max(i), sum(f) from read_parquet('{d}/p.parquet')").fetchall()[0]

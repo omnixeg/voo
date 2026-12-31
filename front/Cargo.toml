@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 [features]
 parquet = ["dep:parquet", "dep:bytes"]
+parquet-zstd = ["parquet", "parquet/zstd"]
 
 [dependencies]
 parquet = { version = "60.3.0", default-features = false, features = ["snap"], optional = true }
