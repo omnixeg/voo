@@ -42,6 +42,10 @@ cases = [
  ("filter_or", "t |> filter(x > 500 or k == 3) |> agg(n: count());", "select count(*) from t where x > 500 or k = 3"),
  ("filter_not_and", "t |> filter(not (v > 0.5) and x < 0) |> agg(n: count());", "select count(*) from t where not (v > 0.5) and x < 0"),
  ("filter_arith", "t |> filter(x * 2 + 1 > 100) |> agg(n: count());", "select count(*) from t where x * 2 + 1 > 100"),
+ ("is_null_and", "t |> filter(is_null(x) and v > 0.5) |> agg(n: count());", "select count(*) from t where x is null and v > 0.5"),
+ ("coalesce_cmp", "t |> filter(coalesce(x, 0) > 100) |> agg(n: count(), s: sum(v));", "select count(*), sum(v) from t where coalesce(x, 0) > 100"),
+ ("not_is_null_coalesce", "t |> filter(not is_null(k) and coalesce(v, 0.0) < 0.3) |> agg(n: count());", "select count(*) from t where k is not null and coalesce(v, 0.0) < 0.3"),
+ ("coalesce_arith_mixed", "t |> filter(coalesce(x, 0) + coalesce(k, 1) * 2 > 50) |> agg(n: count());", "select count(*) from t where coalesce(x, 0) + coalesce(k, 1) * 2 > 50"),
  ("global_aggs", "t |> agg(n: count(), sx: sum(x), mv: mean(v), r: corr(v, x), lo: min(v));", "select count(*), sum(x), avg(v), corr(v, x), min(v) from t"),
 ]
 for name, q, sql in cases:
@@ -55,7 +59,7 @@ for name, q, sql in cases:
     print("PASS" if ok else "FAIL", name, f"rows voo={len(got)} duckdb={len(ref)}")
     if not ok:
         for a, b in list(zip(got, ref))[:3]: print("   voo", a, " duckdb", b)
-for q in ["t |> group(k, j) |> agg(n: count(), s: sum(v), r: corr(v, x));", "t |> sort(x, desc: true) |> select(x, id);", "t |> filter(x > 500 or k == 3) |> select(id, x, k);"]:
+for q in ["t |> group(k, j) |> agg(n: count(), s: sum(v), r: corr(v, x));", "t |> sort(x, desc: true) |> select(x, id);", "t |> filter(x > 500 or k == 3) |> select(id, x, k);", "t |> filter(is_null(x) or coalesce(v, 1.0) < 0.2) |> select(id, x, v);"]:
     runs = {th: voo(q, th) for th in ("1", "2", "7", "16")}
     same = all(v == runs["1"] for v in runs.values()) and runs["1"][0] == 0
     bad += not same; print("PASS" if same else "FAIL", "thread parity", q[:50])

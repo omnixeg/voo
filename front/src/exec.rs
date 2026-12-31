@@ -224,6 +224,14 @@ fn eval(e: &Expr, t: &Table, i: usize) -> Result<V, String> {
                 }
             }
         }
+        ExprKind::Call { name, args, .. } => match (name.as_str(), args.len()) {
+            ("is_null", 1) => Ok(V::B(matches!(eval(&args[0].value, t, i)?, V::Null))),
+            ("coalesce", 2) => match eval(&args[0].value, t, i)? {
+                V::Null => eval(&args[1].value, t, i),
+                v => Ok(v),
+            },
+            _ => Err(format!("function `{}` is not executable in an expression", name)),
+        },
         _ => Err("expression kind not executable".into()),
     }
 }
@@ -850,6 +858,11 @@ fn idents(e: &Expr, out: &mut HashSet<String>) {
             idents(r, out);
         }
         ExprKind::Unary { e, .. } => idents(e, out),
+        ExprKind::Call { args, .. } => {
+            for a in args {
+                idents(&a.value, out);
+            }
+        }
         _ => {}
     }
 }

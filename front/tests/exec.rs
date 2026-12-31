@@ -112,3 +112,17 @@ fn nulls_load_filter_sort_group_aggregate_and_print() {
     assert_eq!(r("n |> agg(c: count(), s: sum(x), lo: min(x), hi: max(x), m: mean(x));"), "c,s,lo,hi,m\n6,42,5,20,10.5\n");
     assert_eq!(r("n |> filter(s == \"\") |> select(k, x, s);"), "k,x,s\n2,5,\n");
 }
+
+#[test]
+fn is_null_and_coalesce_in_filters() {
+    let d = dir();
+    std::fs::write(d.join("nul2.csv"), "k,x,s\n1,10,a\n,20,b\n1,,c\n2,5,\n,,d\n2,7,e\n").unwrap();
+    let h = "table n(k: u32, x: i64, s: str) from \"nul2.csv\";\n";
+    let r = |q: &str| run(&format!("{h}{q}\n")).unwrap();
+    assert_eq!(r("n |> filter(is_null(x)) |> select(s);"), "s\nc\nd\n");
+    assert_eq!(r("n |> filter(not is_null(k)) |> select(k, x);"), "k,x\n1,10\n1,\n2,5\n2,7\n");
+    assert_eq!(r("n |> filter(coalesce(x, 0) < 6) |> select(x, s);"), "x,s\n,c\n5,\n,d\n");
+    assert_eq!(r("n |> filter(coalesce(x, 100) == 100) |> select(s);"), "s\nc\nd\n");
+    assert_eq!(r("n |> filter(is_null(k) and not is_null(x)) |> select(x);"), "x\n20\n");
+    assert_eq!(r("n |> filter(coalesce(x, 0) + coalesce(k, 1) * 2 > 12) |> select(x, k);"), "x,k\n20,\n");
+}

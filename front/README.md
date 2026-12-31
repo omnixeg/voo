@@ -21,6 +21,8 @@ orders |> filter(amount > 5.0) |> group(region) |> agg(total: sum(amount), n: co
 ```
 `corr` of a group with a single row is `NaN`, as in DuckDB (checked on `examples/report.voo`).
 
+In filter expressions `is_null(x)` and `coalesce(x, fallback)` handle nulls.
+
 Stages: `filter sort limit select group agg write`. Aggregates: `sum mean min max count corr`. Types: `u32 u64 i64 f64 str bool`. Grammar: `grammar/voo.ebnf`.
 
 ## Python

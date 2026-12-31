@@ -110,10 +110,45 @@ fn type_expr(e: &Expr, schema: &Schema, diags: &mut Vec<Diag>) -> Ty {
         ExprKind::Int(_) => Ty::I64,
         ExprKind::Float(_) => Ty::F64,
         ExprKind::Str(_) => Ty::Str,
-        ExprKind::Call { name, name_span, .. } => {
-            diags.push(Diag::new("E0204", format!("function `{}` cannot be used inside an expression", name), *name_span).note("functions are pipeline stages; chain them with `|>`"));
-            Ty::Unknown
-        }
+        ExprKind::Call { name, name_span, args } => match name.as_str() {
+            "is_null" => {
+                if args.len() != 1 || args[0].name.is_some() {
+                    diags.push(Diag::new("E0205", format!("`is_null` takes one value, found {} argument(s)", args.len()), e.span));
+                } else {
+                    type_expr(&args[0].value, schema, diags);
+                }
+                Ty::Bool
+            }
+            "coalesce" => {
+                if args.len() != 2 || args.iter().any(|a| a.name.is_some()) {
+                    diags.push(Diag::new("E0205", format!("`coalesce` takes two values, found {} argument(s)", args.len()), e.span));
+                    return Ty::Unknown;
+                }
+                let lt = type_expr(&args[0].value, schema, diags);
+                let rt = type_expr(&args[1].value, schema, diags);
+                if lt == Ty::Unknown || rt == Ty::Unknown {
+                    return Ty::Unknown;
+                }
+                if lt.numeric() && rt.numeric() {
+                    if lt == Ty::F64 || rt == Ty::F64 {
+                        Ty::F64
+                    } else if lt == rt {
+                        lt
+                    } else {
+                        Ty::I64
+                    }
+                } else if lt == rt {
+                    lt
+                } else {
+                    diags.push(Diag::new("E0206", format!("`coalesce` needs matching types, found {} and {}", lt.name(), rt.name()), e.span));
+                    Ty::Unknown
+                }
+            }
+            _ => {
+                diags.push(Diag::new("E0204", format!("function `{}` cannot be used inside an expression", name), *name_span).note("functions are pipeline stages; chain them with `|>`; inside expressions only `is_null` and `coalesce` exist"));
+                Ty::Unknown
+            }
+        },
         ExprKind::Pipe { .. } => {
             diags.push(Diag::new("E0207", "a pipeline cannot be used inside an expression", e.span));
             Ty::Unknown

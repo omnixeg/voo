@@ -1,0 +1,4 @@
+table orders(id: u64, region: str, amount: f64, qty: u32) from "orders.csv";
+orders |> filter(is_null(qty) or coalesce(amount, 0.0) > 5.0 and not is_null(id)) |> agg(n: count());
+orders |> filter(coalesce(region, "none") == "EU");
+orders |> filter(coalesce(qty, 0) + 1 > 2) |> sort(id) |> limit(3);
