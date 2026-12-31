@@ -984,6 +984,29 @@ fn filter_keep(expr: &Expr, t: &Table) -> Result<Vec<usize>, String> {
     Ok(keep)
 }
 
+#[cfg(feature = "parquet")]
+fn pq_skip_filter(input: &Plan, expr: &Expr, base: &Path) -> Option<Result<Table, String>> {
+    std::env::var_os("VOO_PQ_SKIP")?;
+    let Plan::Scan { path, cols, .. } = input else { return None };
+    if !path.to_ascii_lowercase().ends_with(".parquet") {
+        return None;
+    }
+    let conds = pq::conds(expr)?;
+    if conds.is_empty() {
+        return None;
+    }
+    let full = if Path::new(path).is_absolute() { Path::new(path).to_path_buf() } else { base.join(path) };
+    Some(pq::load_skip(&full, cols, &conds).and_then(|t| {
+        let keep = filter_keep(expr, &t)?;
+        Ok(t.take(&keep))
+    }))
+}
+
+#[cfg(not(feature = "parquet"))]
+fn pq_skip_filter(_input: &Plan, _expr: &Expr, _base: &Path) -> Option<Result<Table, String>> {
+    None
+}
+
 // Opt-in (VOO_LAZY_VALIDATE=1): for a filter directly over a CSV scan, parse only the filter's columns first, evaluate it,
 // then parse the remaining columns for the kept rows only. Values in the other columns of rejected rows are never parsed, so a
 // malformed value there no longer fails the load. Field counts are still checked for every row. Any error in the second step
@@ -1687,6 +1710,9 @@ fn exec_plan(plan: &Plan, base: &Path) -> Result<Table, String> {
     match plan {
         Plan::Scan { path, cols, .. } => load(base, path, cols),
         Plan::Filter { input, expr, .. } => {
+            if let Some(r) = pq_skip_filter(input, expr, base) {
+                return r;
+            }
             if let Some(r) = lazy_filter(input, expr, base) {
                 return r;
             }

@@ -1,5 +1,9 @@
 // Parquet input (feature `parquet`): flat top-level columns only; plain, snappy-compressed or uncompressed pages.
 use super::{Col, Table};
+use crate::ast::{Expr, ExprKind};
+use parquet::file::metadata::RowGroupMetaData;
+use parquet::file::statistics::Statistics;
+use parquet::schema::types::SchemaDescriptor;
 use bytes::Bytes;
 use parquet::basic::{ConvertedType, LogicalType, Type as PT};
 use parquet::column::reader::get_typed_column_reader;
@@ -152,6 +156,10 @@ fn append(a: &mut Col, b: Col) {
 }
 
 pub fn load(full: &Path, cols: &[String]) -> Result<Table, String> {
+    load_skip(full, cols, &[])
+}
+
+pub fn load_skip(full: &Path, cols: &[String], conds: &[Cmp]) -> Result<Table, String> {
     let data = std::fs::read(full).map_err(|e| format!("cannot read {}: {}", full.display(), e))?;
     let reader = SerializedFileReader::new(Bytes::from(data)).map_err(|e| format!("{}: {}", full.display(), e))?;
     let md = reader.metadata();
@@ -173,6 +181,9 @@ pub fn load(full: &Path, cols: &[String]) -> Result<Table, String> {
     let mut out: Vec<Col> = specs.iter().map(|(_, ty)| empty(ty)).collect::<Result<_, _>>()?;
     let mut valid: Vec<Vec<bool>> = vec![vec![]; specs.len()];
     for g in 0..reader.num_row_groups() {
+        if conds.iter().any(|c| impossible(md.row_group(g), descr, &specs, &idx, c)) {
+            continue;
+        }
         let rg = reader.get_row_group(g).map_err(|e| e.to_string())?;
         let rows = rg.metadata().num_rows() as usize;
         for (k, ((n, ty), &ci)) in specs.iter().zip(&idx).enumerate() {
@@ -187,4 +198,119 @@ pub fn load(full: &Path, cols: &[String]) -> Result<Table, String> {
     }
     let valid = valid.into_iter().map(|m| if m.iter().all(|&x| x) { None } else { Some(m) }).collect();
     Ok(Table { names: specs.into_iter().map(|s| s.0).collect(), cols: out, valid })
+}
+
+// ---- Opt-in row-group skipping (VOO_PQ_SKIP=1): a filter that is a conjunction of `column <op> literal` comparisons on
+// signed integer or floating-point columns skips row groups whose min/max statistics rule out every row. Skipped groups are
+// not decoded, so a malformed value inside one no longer fails the load.
+#[derive(Clone, Copy)]
+pub enum Lit {
+    I(i64),
+    F(f64),
+}
+
+pub struct Cmp {
+    pub col: String,
+    pub op: &'static str,
+    pub lit: Lit,
+}
+
+fn flip(op: &str) -> Option<&'static str> {
+    Some(match op {
+        "<" => ">",
+        "<=" => ">=",
+        ">" => "<",
+        ">=" => "<=",
+        "==" => "==",
+        _ => return None,
+    })
+}
+
+fn lit_of(e: &Expr) -> Option<Lit> {
+    match &e.kind {
+        ExprKind::Int(v) => Some(Lit::I(*v)),
+        ExprKind::Float(v) => Some(Lit::F(*v)),
+        ExprKind::Unary { op, e: inner } if *op == "-" => match &inner.kind {
+            ExprKind::Int(v) => v.checked_neg().map(Lit::I),
+            ExprKind::Float(v) => Some(Lit::F(-*v)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn collect(e: &Expr, out: &mut Vec<Cmp>) -> Option<()> {
+    let ExprKind::Bin { op, l, r } = &e.kind else { return None };
+    let op = *op;
+    if op == "and" {
+        collect(l, out)?;
+        return collect(r, out);
+    }
+    if !matches!(op, "<" | "<=" | ">" | ">=" | "==") {
+        return None;
+    }
+    match (&l.kind, &r.kind) {
+        (ExprKind::Ident(n), _) if lit_of(r).is_some() => out.push(Cmp { col: n.clone(), op, lit: lit_of(r)? }),
+        (_, ExprKind::Ident(n)) if lit_of(l).is_some() => out.push(Cmp { col: n.clone(), op: flip(op)?, lit: lit_of(l)? }),
+        _ => return None,
+    }
+    Some(())
+}
+
+pub fn conds(e: &Expr) -> Option<Vec<Cmp>> {
+    let mut v = vec![];
+    collect(e, &mut v)?;
+    Some(v)
+}
+
+enum Rng {
+    I(i64, i64),
+    F(f64, f64),
+}
+
+fn frange(a: f64, b: f64) -> Option<Rng> {
+    if a.is_nan() || b.is_nan() {
+        None
+    } else {
+        Some(Rng::F(a, b))
+    }
+}
+
+fn chunk_range(cd: &ColumnDescriptor, st: &Statistics, ty: &str) -> Option<Rng> {
+    if st.is_min_max_deprecated() {
+        return None;
+    }
+    let signed = matches!(cd.converted_type(), ConvertedType::NONE | ConvertedType::INT_8 | ConvertedType::INT_16 | ConvertedType::INT_32 | ConvertedType::INT_64);
+    match (ty, st) {
+        ("i64", Statistics::Int32(v)) if signed => Some(Rng::I(i64::from(*v.min_opt()?), i64::from(*v.max_opt()?))),
+        ("i64", Statistics::Int64(v)) if signed => Some(Rng::I(*v.min_opt()?, *v.max_opt()?)),
+        ("f64", Statistics::Double(v)) if cd.converted_type() == ConvertedType::NONE => frange(*v.min_opt()?, *v.max_opt()?),
+        ("f64", Statistics::Float(v)) if cd.converted_type() == ConvertedType::NONE => frange(f64::from(*v.min_opt()?), f64::from(*v.max_opt()?)),
+        _ => None,
+    }
+}
+
+fn never<T: PartialOrd + Copy>(op: &str, mn: T, mx: T, l: T) -> bool {
+    match op {
+        "<" => mn >= l,
+        "<=" => mn > l,
+        ">" => mx <= l,
+        ">=" => mx < l,
+        "==" => l < mn || l > mx,
+        _ => false,
+    }
+}
+
+fn impossible(md: &RowGroupMetaData, descr: &SchemaDescriptor, specs: &[(String, String)], idx: &[usize], c: &Cmp) -> bool {
+    let Some(k) = specs.iter().position(|(n, _)| *n == c.col) else { return false };
+    let ci = idx[k];
+    let Some(st) = md.column(ci).statistics() else { return false };
+    let cd = descr.column(ci);
+    let Some(r) = chunk_range(&cd, st, &specs[k].1) else { return false };
+    match (r, c.lit) {
+        (Rng::I(mn, mx), Lit::I(l)) => never(c.op, mn, mx, l),
+        (Rng::F(mn, mx), Lit::F(l)) => never(c.op, mn, mx, l),
+        (Rng::F(mn, mx), Lit::I(l)) => never(c.op, mn, mx, l as f64),
+        _ => false,
+    }
 }

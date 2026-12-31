@@ -529,3 +529,25 @@ This answers the pushdown question measured earlier without deciding it: the def
 **Result: gate passed** (1.65x at 1 thread, 1% kept). **Lazy mode is slower when many rows are kept** (the rows are scanned a second time and the file text is copied), so it only pays off for selective filters. Outputs were identical in every run. The default path is within noise of the old binary.
 
 **Limits.** One laptop, one table shape, strings not measured, the second pass is not parallel-tuned, and the Wasm build was checked once with the setting on: `tests/wasm_lazy.py` (9 checks, under wasmtime with `--env`) gives Wasm output equal to native for a clean file, a file with a bad value in a rejected row and one with a bad value in a kept row, in strict and in lazy mode; the control (Wasm strict on the bad-rejected-row file) fails as it should. One query, 4,000 rows, one host.
+
+
+## Opt-in Parquet row-group skipping (2026-12-31)
+
+With `VOO_PQ_SKIP=1` and the `parquet` feature, a `filter` directly over a `.parquet` table skips row groups whose min/max statistics rule out every row. It applies only when the filter is a conjunction (`and`) of comparisons (`<`, `<=`, `>`, `>=`, `==`) between a column and a numeric literal, with the literal on either side. Statistics are used only for columns read as `i64` or `f64` whose Parquet type is signed or floating point, never for unsigned-annotated or string columns, never when the file marks its min/max as deprecated, and a NaN bound disables skipping for that group. `or`, `!=`, arithmetic and anything else decode every group as before. Skipped groups are not decoded, so **a malformed value inside a skipped group no longer fails the load: this mode accepts some files the default rejects**, like `VOO_LAZY_VALIDATE` does for CSV. The default stays strict.
+
+**Tests.** `tests/pskip_diff.py` (71 checks, 10 row groups, nulls, NaN, an all-null group, a uint32 column, a file without statistics): 33 filters, with thresholds at and next to the group boundaries, literals on the left, negative literals, `or` and arithmetic (no skipping), compared at 1 and 16 threads against strict mode and a plain-Python oracle of the matching rows (`count` and `sum(id)`); a negative value in a u32 column that sits in a skipped group (strict fails, skip loads and matches the oracle), the same value in a kept group (identical strict error), the file without statistics (nothing skipped, error stays) and a filter on the u32 column itself (statistics not used, error stays). Three seeded bugs were caught: `<=` skipping a group whose minimum equals the literal (6 failing checks), a literal on the left not flipped (2) and unsigned-annotated statistics used (6). Those mutation runs were made before a behaviour-neutral clippy fix (an explicit dereference). Clippy is clean with and without the feature and the 20 Rust tests pass in both.
+
+**Speed.** 2,000,000 rows, 7 columns, 16 row groups of 125,000 rows, snappy, the filter reads one sorted column and the query sums six others, median of 9 runs with the three binaries interleaved, one laptop with ±10-20% noise. "old" is the binary from before this change. **Gate, fixed before the run:** at 1 thread with 1 of 16 groups kept, skip at least 1.5x faster than strict; every 1-thread default total at most 1.05x the old binary; skip with nothing to skip at most 1.10x strict; outputs identical.
+
+| Threads | Groups kept | old (ms) | strict (ms) | skip (ms) | strict / skip | new default / old |
+|---|---|---|---|---|---|---|
+| 1 thread | 1 of 16 groups | 530.0 | 522.6 | 89.2 | 5.86x | 0.99x |
+| 1 thread | about half | 608.6 | 612.6 | 459.9 | 1.33x | 1.01x |
+| 1 thread | all groups | 773.1 | 761.9 | 772.5 | 0.99x | 0.99x |
+| default | 1 of 16 groups | 526.3 | 523.9 | 92.6 | 5.66x | 1.00x |
+| default | about half | 636.0 | 633.8 | 479.1 | 1.32x | 1.00x |
+| default | all groups | 774.3 | 770.8 | 771.1 | 1.00x | 1.00x |
+
+**Result: gate passed** (5.86x at 1 thread with 1 of 16 groups kept). Outputs were identical in every run, the default path is within noise of the old binary, and skip mode costs nothing measurable when no group can be skipped.
+
+**Limits.** The data is sorted on the filter column, which is the best case for min/max statistics; on unsorted data few groups can be skipped. One writer (pyarrow), one table shape, one laptop. Not tested under Wasm. Row groups are still read whole, so there is no page-level skipping, and statistics from other writers were not examined.
