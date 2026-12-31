@@ -553,3 +553,16 @@ With `VOO_PQ_SKIP=1` and the `parquet` feature, a `filter` directly over a `.par
 **Other data layouts.** A follow-up run used the same query (filter `a >= 940`, six sums, 1 thread, 16 row groups, median of 9 runs, strict and skip interleaved; figures copied from the run output, which was not saved as a file) on three layouts of the filter column. Sorted: 1 of 16 groups survives the statistics check, strict 498.2 ms, skip 84.1 ms, 5.93x. Random: all 16 groups survive, strict 518.2 ms, skip 516.1 ms, 1.00x, so skipping gives nothing and costs nothing measurable. Clustered (sorted within 4 blocks, the blocks shuffled): 1 of 16 survives, strict 498.9 ms, skip 82.5 ms, 6.05x. Outputs were identical in all runs. So the gain depends on the filter column being clustered by row group, not on it being fully sorted.
 
 **Limits.** Skipping gives no gain on randomly ordered data. One writer (pyarrow), one table shape, one laptop. Checked once under Wasm: `tests/wasm_pskip.py` (7 checks, wasmtime with `--env`, the `parquet` Wasm build of 1,621,235 bytes) gives Wasm output equal to native for a clean file and for a file with a bad value inside a skipped group, in strict and skip mode, with the strict-error and oracle controls; one query shape, 100,000 rows, one host; it is part of the fresh-export script. Row groups are still read whole, so there is no page-level skipping, and statistics from other writers were not examined.
+
+
+## String-key comparison with DuckDB (2026-12-31)
+
+Every earlier like-for-like comparison used integer keys. This one uses a string column: 1,000,000 rows, 2 columns, 101,000 distinct keys (1,000 short ones and 100,000 longer ones), voo at 1 thread as a whole process, DuckDB 2.0.1 at `set threads=1` reading the CSV inside every timed query, median of 7 runs, one laptop (24 cores) with 10-20% run-to-run noise, outputs compared with DuckDB (group keys, counts and sums with a relative tolerance of 1e-9). The figures below were copied from the run output; the script was not saved as a file.
+
+| Query | voo (ms) | DuckDB reading the CSV (ms) | voo / DuckDB | Outputs match |
+|---|---|---|---|---|
+| group by string, count and sum | 494.1 | 235.4 | 2.10x | yes |
+| sort by string, sum | 1059.3 | 530.0 | 2.00x | yes |
+| filter `contains` + count | 284.5 | 83.4 | 3.41x | yes |
+
+**Reading.** On string keys voo is 2.0x to 3.4x slower than DuckDB on this machine, a larger gap than on integer keys (1.1x to 1.7x). This is one run on one machine with one key distribution. Strings are stored as owned `String` values and compared through the generic comparator, and the string functions run in the row evaluator, not the vectorised one; that is a likely contributor, but nothing here measured where the time goes. No general speed advantage over DuckDB is established, and for strings the evidence points the other way.
