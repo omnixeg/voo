@@ -783,3 +783,15 @@ Test coverage finding from the seeded bugs run against the experimental code: me
 Test: a throwaway export of HEAD outside the repo, 1M rows, two i64 columns, 8 threads, medians of 11 runs after a warm-up. In the copy, the merge appended each chunk with `extend_from_slice` and optionally leaked the emptied chunk vector (`mem::forget`, set by an environment variable) so its free was skipped.
 
 Result: normal run: whole process 51.7 ms, merge step 22.3 ms. Free skipped: whole process 51.6 ms, merge step 23.0 ms. No difference, so freeing the chunk vectors is not the cause, and the reserve experiment above ruled out reallocation. The merge step still takes about 22 ms for about 16 MB of copying, which is slower than a plain memory copy should be. Untested candidates: first-touch page faults on the destination, or cost elsewhere in the merge loop (for example the per-column work around the append). The merge step was not split further. Figures were copied from run output, not saved in the repo; this file (two columns only) is smaller than the one in the earlier load profile, so its absolute times differ.
+
+## The chunk merge cost is first-touch page faults on the destination (throwaway prototype, outside the repo)
+
+Prototype (not kept): 8 chunks of 2 i64 columns built on 8 threads, 1M rows (about 16 MB), the first chunk's vectors extended with the other seven, medians of 11 runs.
+
+| Variant | Merge time |
+|---|---|
+| engine-style `extend`, fresh memory | 33.19 ms |
+| reserved first, fresh destination pages | 21.20 ms |
+| reserved, destination pages already used | 1.62 ms |
+
+Reading: the copy itself takes about 1.6 ms; the rest is the kernel mapping pages the first time they are written. This matches the engine profile (merge step about 22 ms) and explains why reserving the size up front (experiment above) did not help: it allocates but does not map the pages. The prototype is a stand-in for the engine's merge, so the figures support the explanation but do not prove it for the engine itself. A change that could help, not yet tried: let each worker thread write its chunk into a disjoint slice of a preallocated column, so the page faults happen in parallel instead of on the main thread. It would need a gate set beforehand, and it only matters when several threads are used. Figures were copied from run output, not saved in the repo.
