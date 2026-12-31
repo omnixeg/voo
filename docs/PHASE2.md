@@ -142,7 +142,19 @@ Limits: computed columns are evaluated row by row through the same value enum as
 ## Aggregates over expressions
 `agg(total: sum(price * qty), r: corr(a * 1.0, b + 1))` works: any aggregate argument that is not a plain column is typed like a `mutate` expression and rewritten by the checker into a hidden computed column (`__agg0`, `__agg1`, ...) in a `Mutate` stage placed before the `Aggregate`; the executor is unchanged and the hidden columns do not appear in the output (the plan shows the extra `Mutate` operator). Nulls propagate through the expression, so a group whose expression values are all null aggregates to null.
 Tests: fixture `v18_agg_expressions.voo` and two invalid ones (unknown column E0201, non-numeric expression E0206), a hand-checked Rust test with null groups (`aggregates_over_expressions_with_null_groups`) and four DuckDB comparisons in `front/tests/nulls.py` (32 checks, passing): a grouped aggregate with sum, mean, min and count over expressions, `corr` over two expressions, `sum(coalesce(...))`, and an expression aggregate after a filter. A mutation check (dropping the hidden `Mutate` stage) made those four comparisons and the Rust test fail, with "no column" errors and not wrong numbers.
-Limits: expressions are evaluated row by row like `mutate`, so a query with an expression aggregate is slower than the same aggregate over a plain column (not measured); `count` takes no argument; hidden column names `__aggN` are reserved in the sense that a table with a column of that name gets the next free number.
+Cost, measured on the build from the fresh export of ac6007f (1e6 rows, whole process, min of 7, one laptop; the plain query reads a precomputed column holding the same values, the best case for the plain side; outputs agreed to 12 digits in every pair):
+
+| Query | threads | plain ms | expression ms | expression / plain |
+|---|---|---|---|---|
+| sum over one expression | 1 | 169 | 197 | 1.17x |
+| sum over one expression | 16 | 91 | 125 | 1.37x |
+| global corr over two expressions | 1 | 182 | 240 | 1.32x |
+| global corr over two expressions | 16 | 112 | 177 | 1.58x |
+| group-by with 3 aggregates over expressions | 1 | 191 | 287 | 1.50x |
+| group-by with 3 aggregates over expressions | 16 | 111 | 206 | 1.86x |
+
+Expression aggregates cost 1.16x to 1.50x at one thread and 1.38x to 1.85x at 16 threads, more with more expressions, because the row-by-row evaluation is single-threaded while the rest of the query is not. Run-to-run noise on this laptop is about 10%.
+Limits: expressions are evaluated row by row like `mutate` (see the cost above); `count` takes no argument; hidden column names `__aggN` are reserved in the sense that a table with a column of that name gets the next free number.
 
 ## Not done (so Phase 2 is NOT complete)
 - Packaging: a Linux x86_64 wheel exists (see above); no manylinux build, no macOS or Windows, not published, tested on Python 3.14 only.
