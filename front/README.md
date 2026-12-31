@@ -49,3 +49,11 @@ All of these except `VOO_LAZY_VALIDATE` and `VOO_PQ_SKIP` change speed only, nev
 - `VOO_NO_TOPK=1`: always fully sort for `sort |> limit(k)` instead of selecting the first k rows.
 - `VOO_LAZY_VALIDATE=1`: for a filter directly over a CSV scan, parse the filter's columns first and the other columns only for kept rows. **This accepts some files the default rejects** (a malformed value in an unread column of a rejected row); it is faster only for selective filters.
 - `VOO_PQ_SKIP=1` (needs `--features parquet`): for a filter that is a conjunction of `column <op> number` comparisons directly over a `.parquet` table, skip row groups whose min/max statistics exclude every row. **This accepts some files the default rejects** (a malformed value in a skipped group).
+
+## Common mistakes
+
+- Every statement ends with `;`, including the last one.
+- Equality is `==` (a single `=` is an error): `t |> filter(region == "north");`
+- Aggregates need a name: `t |> agg(r: corr(qty, price));` and `t |> group(region) |> agg(total: sum(qty));`
+- One `sort` takes all keys, then the option `desc: true`, which applies to every key: `t |> sort(region, price, desc: true);` sorts both keys descending. There is no `asc` keyword, and a second `sort` re-sorts everything by its own keys instead of adding a key.
+- Mixed directions (one key ascending, another descending) cannot be expressed yet.
