@@ -1481,12 +1481,57 @@ fn sort_keys(t: &Table, c: usize, desc: bool) -> Option<Vec<u64>> {
     Some(keys)
 }
 
+// Same stable LSD radix sort as radix_perm, but when the keys span less than 2^32 the (key, row) pairs are 8 bytes instead of 16 and
+// only as many 11-bit passes as the span needs are run; the permutation is identical. Wider spans use radix_perm.
+fn radix_perm_narrow(keys: Vec<u64>) -> Vec<usize> {
+    let n = keys.len();
+    if n == 0 {
+        return vec![];
+    }
+    let (mut lo, mut hi) = (u64::MAX, 0u64);
+    for &k in &keys {
+        lo = lo.min(k);
+        hi = hi.max(k);
+    }
+    if hi - lo > u32::MAX as u64 {
+        return radix_perm(keys);
+    }
+    let bits = 32 - ((hi - lo) as u32).leading_zeros() as usize;
+    let passes = bits.div_ceil(11).max(1);
+    let mut a: Vec<(u32, u32)> = keys.into_iter().enumerate().map(|(i, k)| ((k - lo) as u32, i as u32)).collect();
+    let mut b = vec![(0u32, 0u32); n];
+    let mut counts = vec![[0usize; 2048]; passes];
+    for &(k, _) in &a {
+        for (p, c) in counts.iter_mut().enumerate() {
+            c[((k >> (p * 11)) & 0x7FF) as usize] += 1;
+        }
+    }
+    for (p, c) in counts.iter_mut().enumerate() {
+        if c.contains(&n) {
+            continue;
+        }
+        let mut sum = 0usize;
+        for x in c.iter_mut() {
+            let t = *x;
+            *x = sum;
+            sum += t;
+        }
+        for &(k, i) in &a {
+            let d = ((k >> (p * 11)) & 0x7FF) as usize;
+            b[c[d]] = (k, i);
+            c[d] += 1;
+        }
+        std::mem::swap(&mut a, &mut b);
+    }
+    a.into_iter().map(|(_, i)| i as usize).collect()
+}
+
 fn radix_sorted(t: &Table, kc: &[(usize, bool)]) -> Option<Vec<usize>> {
     if kc.len() != 1 || t.rows() >= u32::MAX as usize {
         return None;
     }
     let (c, desc) = kc[0];
-    Some(radix_perm(sort_keys(t, c, desc)?))
+    Some(radix_perm_narrow(sort_keys(t, c, desc)?))
 }
 
 // Aggregates ignore null inputs (a row is skipped if any argument column is null there); a group with no valid input

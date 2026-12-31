@@ -1027,3 +1027,32 @@ Same script and settings as the previous 8-thread table (`BENCH_T=8 python bench
 | int sort | 132.5 / 53.0 | 2.50x |
 
 Previous 8-thread ratios (after the parallel read, before the parallel `to_csv`): string group-by 3.28x, string sort 2.35x, string contains filter 2.04x, int group-by 2.02x, int sort 2.59x. Run-to-run noise on this machine is 10-20%, so only large differences mean anything.
+
+
+## Narrow-key radix sort (8-byte pairs, fewer passes): gate passed, kept
+
+Profile and prototype first (throwaway programs outside the repo, 1M keys, single thread; figures copied from run output, not saved): `radix_perm` took about 30 ms, of which about 20 ms was allocating and first-touching its buffers (the same page-fault cost as the chunk merge) and about 13 ms the sort passes; the (key, row) pairs are 16 bytes each. A narrow variant with 8-byte pairs (key minus the minimum, as u32) and only as many 11-bit passes as the key span needs gave bit-identical permutations and 1.42x on keys below 1M, 1.88x-1.99x on wider integer ranges, 1.03x on full-range u64 (bars set beforehand: 1.4x and at most 1.05x slower). An earlier prototype measurement of the page-fault share was invalid (the compiler removed the loop) and was redone with `black_box`.
+
+Change: `radix_perm_narrow` replaces `radix_perm` in `radix_sorted`; when the keys span 2^32 or more it calls the old `radix_perm`. The sort is the same stable LSD radix sort, so the permutation is identical.
+
+Gate, fixed before the run (1M rows, 1 thread, medians of 9 interleaved runs, two repetitions, both had to pass; expectations were lower than the prototype's because the sort is only part of the query): int sort on keys below 1M at least 1.04x faster; int sort on a +-1e9 range at least 1.10x; u64 sort on 62-bit keys, f64 sort, string sort and int group-by at most 1.05x slower; outputs identical. Result: **PASS** on both repetitions. Run output (copied from `/tmp/voo-verify/rn_summary.txt`, not saved in the repo):
+
+```
+rep 1 int sort, keys < 1M      old   277.8 ms  new   251.4 ms  old/new  1.11x  identical: True  gain 1.04: ok
+rep 1 int sort, +-1e9 keys     old   287.7 ms  new   257.6 ms  old/new  1.12x  identical: True  gain 1.1: ok
+rep 1 u64 sort, 62-bit keys    old   304.9 ms  new   297.6 ms  old/new  1.02x  identical: True  cost 1.05: ok
+rep 1 f64 sort                 old   293.7 ms  new   303.1 ms  old/new  0.97x  identical: True  cost 1.05: ok
+rep 1 string sort              old   632.7 ms  new   630.5 ms  old/new  1.00x  identical: True  cost 1.05: ok
+rep 1 int group-by             old   220.1 ms  new   218.2 ms  old/new  1.01x  identical: True  cost 1.05: ok
+rep 1: PASS
+rep 2 int sort, keys < 1M      old   278.1 ms  new   251.1 ms  old/new  1.11x  identical: True  gain 1.04: ok
+rep 2 int sort, +-1e9 keys     old   290.9 ms  new   261.4 ms  old/new  1.11x  identical: True  gain 1.1: ok
+rep 2 u64 sort, 62-bit keys    old   291.4 ms  new   293.4 ms  old/new  0.99x  identical: True  cost 1.05: ok
+rep 2 f64 sort                 old   292.7 ms  new   296.7 ms  old/new  0.99x  identical: True  cost 1.05: ok
+rep 2 string sort              old   643.0 ms  new   637.9 ms  old/new  1.01x  identical: True  cost 1.05: ok
+rep 2 int group-by             old   220.5 ms  new   220.3 ms  old/new  1.00x  identical: True  cost 1.05: ok
+rep 2: PASS
+GATE narrow radix (int sort <1M >= 1.04x, +-1e9 >= 1.10x; u64, f64, string sort, int group-by <= 1.05x slower; identical; both reps): PASS
+```
+
+Test: `front/tests/radixnarrow_diff.py` (56 checks per seed) covers i64 with negatives, 62-bit values, key spans of exactly 2^32-1 and 2^32, constant columns, u32, u64, f64 with NaN, inf and -0.0, ascending and descending at 1 and 8 threads against a pre-change binary, one-row and zero-row tables, and plain-Python stable-sort oracles. Its first version queried the wrong table name in the one-row and zero-row cases (4 failures, a test bug, fixed). Seeded bugs: minimum key not subtracted fails 16 `radixnarrow_diff`, 3 `radix_diff` and 15 `psort_diff` checks; one pass too few fails 22, 6 and 29. Also passing in the run: clippy (default and parquet), 20 Rust tests, the other sort and group suites, FFI under heap checking and Wasm parity. A full fresh-export verification is recorded in STATUS.md once it finishes.

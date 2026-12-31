@@ -10,10 +10,11 @@ All notable changes to Voo are recorded here, newest first. Format: Keep a Chang
 ### Added
 - `StrVec`: string columns stored as one byte buffer plus offsets instead of one `String` per value (string sort 1.35x, string group-by 1.22x, `contains` filter 1.29x-1.31x faster; integer paths unchanged).
 - Parallel merge of CSV chunks: each worker copies its chunk into a disjoint slice of the final column (8-thread load 1.13x-1.17x, string load 1.40x-1.46x faster).
-- Differential tests kept from this work: `select_diff`, `move_diff`, `strsort_diff`, `arena_diff`, `merge_diff`, `sortpar_diff`, `read_diff`, `csv_out_diff`, `hash_diff` (several compare against a pre-change binary that is not kept in the repo; see `docs/STATUS.md`).
+- Differential tests kept from this work: `select_diff`, `move_diff`, `strsort_diff`, `arena_diff`, `merge_diff`, `sortpar_diff`, `read_diff`, `radixnarrow_diff`, `csv_out_diff`, `hash_diff` (several compare against a pre-change binary that is not kept in the repo; see `docs/STATUS.md`).
 - `bench/vs_duck.py` (voo against DuckDB on five queries, `BENCH_T` sets the thread count).
 
 ### Changed
+- Integer sorts whose keys span less than 2^32 use 8-byte (key, row) pairs and only the radix passes the span needs: int sort 1.11x-1.12x faster at 1 thread; wider keys use the old path.
 - CSV output is formatted by several threads, one row range each, and joined in order: 8-thread int sort with full output 1.28x-1.33x, string sort 1.17x faster; 1-thread output unchanged.
 - Large CSV files (1 MiB or more, more than one thread, Unix) are read and UTF-8 validated by several threads, with a serial fallback on any failure: 8-thread load 1.24x-1.25x, string load 1.22x-1.23x faster; 1-thread load unchanged.
 - Sorts with a string key (and multi-key sorts) use a stable parallel merge sort for 65,536 rows or more: 8-thread string sort 1.68x, two-key sort 1.75x-1.78x faster; 1-thread and integer sorts unchanged.
