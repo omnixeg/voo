@@ -777,3 +777,9 @@ rep 1 load k,g, 8 threads        old    94.2 ms  new    94.7 ms  old/new  0.99x 
 The code change was reverted. The hypothesis is falsified: reserving removes reallocation and the time did not move, so the merge cost is something else (untested candidates: first-touch page faults on the destination, the memory copy itself, or dropping the chunk vectors).
 
 Test coverage finding from the seeded bugs run against the experimental code: merging chunks in reverse order was caught by `threads_parity` (3 failures), `arena_diff` (10) and `nulls` (11). Not shifting the null positions of later chunks was caught only by `nulls.py` (32 failures); `threads_parity` and `arena_diff` reported 0 failures for it. Multi-chunk null handling therefore depends on `nulls.py` alone.
+
+## Is the chunk merge slow because of freeing the chunk vectors? No (throwaway profile at 0fdad7f)
+
+Test: a throwaway export of HEAD outside the repo, 1M rows, two i64 columns, 8 threads, medians of 11 runs after a warm-up. In the copy, the merge appended each chunk with `extend_from_slice` and optionally leaked the emptied chunk vector (`mem::forget`, set by an environment variable) so its free was skipped.
+
+Result: normal run: whole process 51.7 ms, merge step 22.3 ms. Free skipped: whole process 51.6 ms, merge step 23.0 ms. No difference, so freeing the chunk vectors is not the cause, and the reserve experiment above ruled out reallocation. The merge step still takes about 22 ms for about 16 MB of copying, which is slower than a plain memory copy should be. Untested candidates: first-touch page faults on the destination, or cost elsewhere in the merge loop (for example the per-column work around the append). The merge step was not split further. Figures were copied from run output, not saved in the repo; this file (two columns only) is smaller than the one in the earlier load profile, so its absolute times differ.
