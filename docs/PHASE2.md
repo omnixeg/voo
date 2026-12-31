@@ -566,3 +566,22 @@ Every earlier like-for-like comparison used integer keys. This one uses a string
 | filter `contains` + count | 284.5 | 83.4 | 3.41x | yes |
 
 **Reading.** On string keys voo is 2.0x to 3.4x slower than DuckDB on this machine, a larger gap than on integer keys (1.1x to 1.7x). This is one run on one machine with one key distribution. Strings are stored as owned `String` values and compared through the generic comparator, and the string functions run in the row evaluator, not the vectorised one; that is a likely contributor, but nothing here measured where the time goes. No general speed advantage over DuckDB is established, and for strings the evidence points the other way.
+
+
+## String hashing and rank-based string sort: tried and rejected (2026-12-31)
+
+**Profile that motivated it** (a throwaway copy with lap timers, 1 thread, 1,000,000 rows, 101,000 distinct keys; figures copied from the run output, which was not saved as a file). String group-by, about 505 ms in total: CSV load about 258 ms, building string codes about 106 to 115 ms, every other phase 15 to 22 ms. String sort, about 1,083 ms in total: CSV load about 260 ms, the comparison sort about 535 ms, and gathering the columns afterwards (which clones every string) about 230 ms.
+
+**Change tried.** (1) A hasher that mixes 8 bytes at a time for the string dictionaries in `aggregate`; (2) for a single null-free string sort key, map each distinct string to its sorted rank and order the rows with the existing stable radix sort on the ranks (`VOO_NO_STRRANK=1` turned it off). **Gate, fixed before the run:** string group-by at least 1.10x faster, the 101k-distinct string sort at least 1.40x, the 1M-unique sort at most 1.10x slower, integer paths at most 1.05x slower, outputs identical. Median of 9 interleaved runs, 1 thread, one laptop with ±10-20% noise:
+
+| Query | Old (ms) | New (ms) | Old / new |
+|---|---|---|---|
+| string group-by, 101k groups | 513.4 | 603.7 | 0.85x |
+| string sort, 101k distinct | 1109.4 | 819.5 | 1.35x |
+| string sort, 1M unique (worst) | 1007.2 | 1138.7 | 0.88x |
+| int group-by (unchanged) | 172.9 | 172.0 | 1.01x |
+| int sort (unchanged) | 273.3 | 275.6 | 0.99x |
+
+**Result: gate failed.** The new hasher made the string group-by slower, not faster, and I did not find out why. The rank-based sort gained on the common case but missed its bar, and it lost on the worst case where every key is distinct. Outputs were identical in every run and the integer paths were unchanged. The change was reverted. Even a successful version would not have closed the gap to DuckDB, because the string CSV load alone (about 258 ms) exceeds DuckDB's whole string group-by (235 ms) in the earlier comparison.
+
+**Tests kept.** `tests/strsort_diff.py` (42 checks per seed) sorts string columns ascending and descending, and groups them, against a plain-Python oracle on data with accents, CJK, emoji, quotes, commas, embedded newlines, shared prefixes, heavy ties, a near-unique set, an all-equal set and tiny tables, at 1 and 16 threads. It passed for 2 seeds with the change in place and passes on the reverted code; the comparison against `VOO_NO_STRRANK` is meaningless after the revert (the setting is ignored), while the oracle checks stay meaningful. Three seeded bugs in the changed code were caught (descending ranks not inverted: 5 failing checks; distinct strings not sorted: 16; rank table inverted: 16). Clippy reported one warning on the changed code (a constant-size `chunks_exact`), which was not fixed because the code was reverted; clippy and the 20 Rust tests are clean on the reverted code.
