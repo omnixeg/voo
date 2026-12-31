@@ -1810,17 +1810,65 @@ fn sorted_perm(input: &Plan, keys: &[(String, bool)], base: &Path) -> Result<(Ta
     sort_table(exec_plan(input, base)?, keys)
 }
 
+// Stable sort of a row-index list with a comparator. Large inputs are cut into one sorted chunk per thread and merged pairwise in
+// parallel rounds; on equal keys the left run wins, so the result equals the serial stable sort.
+fn sort_idx<F: Fn(&usize, &usize) -> Ordering + Sync>(mut idx: Vec<usize>, threads: usize, cmp: F) -> Vec<usize> {
+    let n = idx.len();
+    if threads <= 1 || n < 65536 || n < 2 * threads {
+        idx.sort_by(|a, b| cmp(a, b));
+        return idx;
+    }
+    let step = n.div_ceil(threads);
+    std::thread::scope(|s| {
+        for ch in idx.chunks_mut(step) {
+            let c = &cmp;
+            s.spawn(move || ch.sort_by(|a, b| c(a, b)));
+        }
+    });
+    let mut run = step;
+    let mut buf = vec![0usize; n];
+    while run < n {
+        {
+            let src = &idx;
+            std::thread::scope(|s| {
+                for (k, out) in buf.chunks_mut(2 * run).enumerate() {
+                    let lo = k * 2 * run;
+                    let mid = (lo + run).min(n);
+                    let (l, r) = (&src[lo..mid], &src[mid..lo + out.len()]);
+                    let c = &cmp;
+                    s.spawn(move || {
+                        let (mut i, mut j) = (0, 0);
+                        for o in out.iter_mut() {
+                            if i < l.len() && (j >= r.len() || c(&r[j], &l[i]) != Ordering::Less) {
+                                *o = l[i];
+                                i += 1;
+                            } else {
+                                *o = r[j];
+                                j += 1;
+                            }
+                        }
+                    });
+                }
+            });
+        }
+        std::mem::swap(&mut idx, &mut buf);
+        run *= 2;
+    }
+    idx
+}
+
 fn sort_table(t: Table, keys: &[(String, bool)]) -> Result<(Table, Vec<usize>), String> {
             let kc: Vec<(usize, bool)> = keys.iter().map(|(k, d)| t.idx(k).map(|i| (i, *d))).collect::<Result<_, _>>()?;
             let fast = radix_sorted(&t, &kc);
             let done = fast.is_some();
             let mut idx: Vec<usize> = fast.unwrap_or_else(|| (0..t.rows()).collect());
+            let th = threads_for(t.rows().saturating_mul(16));
             let strkey = if !done && kc.len() == 1 { match (&t.cols[kc[0].0], &t.valid[kc[0].0]) { (Col::Str(v), None) => Some(v), _ => None } } else { None };
             if let Some(v) = strkey {
                 // Single string key without nulls: compare the strings directly. The sort is stable, so ties keep row order in both directions.
-                if kc[0].1 { idx.sort_by(|&a, &b| v[b].cmp(&v[a])); } else { idx.sort_by(|&a, &b| v[a].cmp(&v[b])); }
+                if kc[0].1 { idx = sort_idx(idx, th, |&a, &b| v[b].cmp(&v[a])); } else { idx = sort_idx(idx, th, |&a, &b| v[a].cmp(&v[b])); }
             } else if !done {
-            idx.sort_by(|&a, &b| {
+            idx = sort_idx(idx, th, |&a, &b| {
                 for &(c, d) in &kc {
                     // Nulls sort last in both directions.
                     let (na, nb) = match &t.valid[c] {
