@@ -23,7 +23,7 @@ orders |> filter(amount > 5.0) |> group(region) |> agg(total: sum(amount), n: co
 
 In filter expressions `is_null(x)` and `coalesce(x, fallback)` handle nulls.
 
-Stages: `filter sort limit select group agg write`. Aggregates: `sum mean min max count corr`. Types: `u32 u64 i64 f64 str bool`. Grammar: `grammar/voo.ebnf`.
+Stages: `filter sort limit select mutate group agg write` (`mutate(total: amount * 2.0)` adds computed columns). Aggregates: `sum mean min max count corr`. Types: `u32 u64 i64 f64 str bool`. Grammar: `grammar/voo.ebnf`.
 
 ## Python
 `python/build_wheel.sh` builds a Linux x86_64 wheel. Then `voo.query(source, base_dir)` returns an object with `__arrow_c_stream__`, readable by pyarrow, polars and DuckDB.

@@ -113,6 +113,75 @@ fn take_valid(v: &Option<Vec<bool>>, idx: &[usize]) -> Option<Vec<bool>> {
     if out.iter().all(|&x| x) { None } else { Some(out) }
 }
 
+fn mutate_col(t: &Table, ty: &str, e: &Expr) -> Result<(Col, Option<Vec<bool>>), String> {
+    let n = t.rows();
+    let mut valid = vec![true; n];
+    let mut any_null = false;
+    let col = match ty {
+        "f64" => {
+            let mut v = Vec::with_capacity(n);
+            for (i, ok) in valid.iter_mut().enumerate() {
+                match eval(e, t, i)? {
+                    V::Null => {
+                        *ok = false;
+                        any_null = true;
+                        v.push(0.0);
+                    }
+                    x => v.push(vf(&x)),
+                }
+            }
+            Col::F64(v)
+        }
+        "i64" => {
+            let mut v = Vec::with_capacity(n);
+            for (i, ok) in valid.iter_mut().enumerate() {
+                match eval(e, t, i)? {
+                    V::Null => {
+                        *ok = false;
+                        any_null = true;
+                        v.push(0);
+                    }
+                    V::I(x) => v.push(x),
+                    _ => return Err("computed column is not an integer".into()),
+                }
+            }
+            Col::I64(v)
+        }
+        "bool" => {
+            let mut v = Vec::with_capacity(n);
+            for (i, ok) in valid.iter_mut().enumerate() {
+                match eval(e, t, i)? {
+                    V::Null => {
+                        *ok = false;
+                        any_null = true;
+                        v.push(false);
+                    }
+                    V::B(x) => v.push(x),
+                    _ => return Err("computed column is not a bool".into()),
+                }
+            }
+            Col::Bool(v)
+        }
+        "str" => {
+            let mut v = Vec::with_capacity(n);
+            for (i, ok) in valid.iter_mut().enumerate() {
+                match eval(e, t, i)? {
+                    V::Null => {
+                        *ok = false;
+                        any_null = true;
+                        v.push(String::new());
+                    }
+                    V::S(x) => v.push(x),
+                    _ => return Err("computed column is not a string".into()),
+                }
+            }
+            Col::Str(v)
+        }
+        _ => return Err(format!("unsupported computed column type `{}`", ty)),
+    };
+    Ok((col, if any_null { Some(valid) } else { None }))
+}
+
 fn vf(v: &V) -> f64 {
     match v {
         V::I(x) => *x as f64,
@@ -899,6 +968,15 @@ fn prune(plan: &Plan, need: Option<HashSet<String>>) -> Plan {
             }
             Plan::Aggregate { input: Box::new(prune(input, Some(s))), keys: keys.clone(), aggs: aggs.clone(), specs: specs.clone() }
         }
+        Plan::Mutate { input, cols } => {
+            let need = with(need, &mut |s| {
+                for (n, _, e) in cols {
+                    s.remove(n);
+                    idents(e, s);
+                }
+            });
+            Plan::Mutate { input: Box::new(prune(input, need)), cols: cols.clone() }
+        }
         Plan::Limit { input, n } => Plan::Limit { input: Box::new(prune(input, need)), n: *n },
         Plan::Select { input, cols } => Plan::Select { input: Box::new(prune(input, Some(cols.iter().cloned().collect()))), cols: cols.clone() },
         Plan::Write { input, path } => Plan::Write { input: Box::new(prune(input, need)), path: path.clone() },
@@ -980,6 +1058,19 @@ fn exec_plan(plan: &Plan, base: &Path) -> Result<Table, String> {
                 keep.extend(p?);
             }
             Ok(t.take(&keep))
+        }
+        Plan::Mutate { input, cols } => {
+            let mut t = exec_plan(input, base)?;
+            let mut added = vec![];
+            for (name, ty, e) in cols {
+                added.push((name.clone(), mutate_col(&t, ty, e)?));
+            }
+            for (name, (c, v)) in added {
+                t.names.push(name);
+                t.cols.push(c);
+                t.valid.push(v);
+            }
+            Ok(t)
         }
         Plan::Sort { input, keys } => {
             let (t, idx) = sorted_perm(input, keys, base)?;

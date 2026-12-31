@@ -1,0 +1,3 @@
+table orders(id: u64, region: str, amount: f64, qty: u32) from "orders.csv";
+orders |> mutate(total: amount * 2.0, big: amount > 10.0, tag: coalesce(region, "none")) |> filter(big) |> select(id, total, tag);
+orders |> mutate(x: qty + 1) |> group(region) |> agg(s: sum(x));

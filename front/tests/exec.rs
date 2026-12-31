@@ -126,3 +126,16 @@ fn is_null_and_coalesce_in_filters() {
     assert_eq!(r("n |> filter(is_null(k) and not is_null(x)) |> select(x);"), "x\n20\n");
     assert_eq!(r("n |> filter(coalesce(x, 0) + coalesce(k, 1) * 2 > 12) |> select(x, k);"), "x,k\n20,\n");
 }
+
+#[test]
+fn mutate_computes_columns_with_nulls() {
+    let d = dir();
+    std::fs::write(d.join("mu.csv"), "a,b,s\n1,2.5,x\n3,,y\n,4.0,z\n").unwrap();
+    let h = "table m(a: i64, b: f64, s: str) from \"mu.csv\";\n";
+    let r = |q: &str| run(&format!("{h}{q}\n")).unwrap();
+    // hand-checked: row1 (1,2.5): c=2 d=3.5 e=false f=11; row2 (3,null): c=6 d=null e=true f=13; row3 (null,4.0): c=null d=5 e=null f=10
+    assert_eq!(r("m |> mutate(c: a * 2, d: b + 1, e: a > 1, f: coalesce(a, 0) + 10) |> select(a, c, d, e, f);"), "a,c,d,e,f\n1,2,3.5,false,11\n3,6,,true,13\n,,5,,10\n");
+    assert_eq!(r("m |> mutate(t: coalesce(s, \"n\")) |> select(t);"), "t\nx\ny\nz\n");
+    assert_eq!(r("m |> mutate(c: a * 2) |> filter(c > 2) |> select(a, c);"), "a,c\n3,6\n");
+    assert_eq!(r("m |> mutate(c: a * 2) |> agg(n: count(), s: sum(c));"), "n,s\n3,8\n");
+}

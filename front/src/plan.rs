@@ -15,6 +15,7 @@ pub enum Plan {
     Aggregate { input: Box<Plan>, keys: Vec<String>, aggs: Vec<String>, specs: Vec<AggSpec> },
     Limit { input: Box<Plan>, n: i64 },
     Select { input: Box<Plan>, cols: Vec<String> },
+    Mutate { input: Box<Plan>, cols: Vec<(String, String, Expr)> },
     Write { input: Box<Plan>, path: String },
 }
 
@@ -27,6 +28,7 @@ impl Plan {
             | Plan::Aggregate { input, .. }
             | Plan::Limit { input, .. }
             | Plan::Select { input, .. }
+            | Plan::Mutate { input, .. }
             | Plan::Write { input, .. } => Some(input),
         }
     }
@@ -38,6 +40,7 @@ impl Plan {
             Plan::Aggregate { keys, aggs, .. } => format!("Aggregate keys=[{}] aggs=[{}]", keys.join(", "), aggs.join(", ")),
             Plan::Limit { n, .. } => format!("Limit {}", n),
             Plan::Select { cols, .. } => format!("Select [{}]", cols.join(", ")),
+            Plan::Mutate { cols, .. } => format!("Mutate [{}]", cols.iter().map(|(n, _, e)| format!("{} = {}", n, e.show())).collect::<Vec<_>>().join(", ")),
             Plan::Write { path, .. } => format!("Write {:?}", path),
         }
     }

@@ -15,7 +15,7 @@ pub enum Ty {
 }
 
 const TYPES: &[&str] = &["u32", "u64", "i64", "f64", "str", "bool"];
-const STAGES: &[&str] = &["filter", "sort", "limit", "select", "group", "agg", "write"];
+const STAGES: &[&str] = &["filter", "sort", "limit", "select", "mutate", "group", "agg", "write"];
 const AGGS: &[&str] = &["sum", "mean", "min", "max", "count", "corr"];
 
 impl Ty {
@@ -440,6 +440,47 @@ fn stage(input: Val, name: &str, name_span: Span, args: &[Arg], call: Span, diag
                 return Val::Bad;
             }
             Val::Table { plan: Plan::Aggregate { input: Box::new(plan), keys, aggs, specs }, schema: out }
+        }
+        "mutate" => {
+            if args.is_empty() {
+                diags.push(Diag::new("E0205", "`mutate` needs at least one named expression", call));
+                return Val::Table { plan, schema };
+            }
+            let mut specs: Vec<(String, String, Expr)> = vec![];
+            let mut out = schema.clone();
+            let mut ok = true;
+            for a in args {
+                let nm = match &a.name {
+                    Some(n) => n.clone(),
+                    None => {
+                        diags.push(Diag::new("E0205", "expressions in `mutate` must be named, like `total: price * qty`", a.value.span));
+                        ok = false;
+                        continue;
+                    }
+                };
+                let t = type_expr(&a.value, &schema, diags);
+                if out.iter().any(|c| c.0 == nm) {
+                    diags.push(Diag::new("E0208", format!("duplicate column `{}`", nm), a.name_span.unwrap_or(a.value.span)));
+                    ok = false;
+                    continue;
+                }
+                let (ty, tn) = match t {
+                    Ty::F64 => (Ty::F64, "f64"),
+                    Ty::Bool => (Ty::Bool, "bool"),
+                    Ty::Str => (Ty::Str, "str"),
+                    Ty::Unknown => {
+                        ok = false;
+                        continue;
+                    }
+                    _ => (Ty::I64, "i64"),
+                };
+                specs.push((nm.clone(), tn.to_string(), a.value.clone()));
+                out.push((nm, ty));
+            }
+            if !ok {
+                return Val::Table { plan, schema };
+            }
+            Val::Table { plan: Plan::Mutate { input: Box::new(plan), cols: specs }, schema: out }
         }
         "write" => {
             if args.len() != 1 || args[0].name.is_some() {

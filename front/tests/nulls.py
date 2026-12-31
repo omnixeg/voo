@@ -46,6 +46,10 @@ cases = [
  ("coalesce_cmp", "t |> filter(coalesce(x, 0) > 100) |> agg(n: count(), s: sum(v));", "select count(*), sum(v) from t where coalesce(x, 0) > 100"),
  ("not_is_null_coalesce", "t |> filter(not is_null(k) and coalesce(v, 0.0) < 0.3) |> agg(n: count());", "select count(*) from t where k is not null and coalesce(v, 0.0) < 0.3"),
  ("coalesce_arith_mixed", "t |> filter(coalesce(x, 0) + coalesce(k, 1) * 2 > 50) |> agg(n: count());", "select count(*) from t where coalesce(x, 0) + coalesce(k, 1) * 2 > 50"),
+ ("mutate_sum_null", "t |> mutate(y: x + 1) |> agg(n: count(), s: sum(y));", "select count(*), sum(x + 1) from t"),
+ ("mutate_filter_agg", "t |> mutate(y: coalesce(x, 0) * 2 + 1, z: v * 2.0) |> filter(y > 100 and z < 1.0) |> agg(n: count(), s: sum(y));", "select count(*), sum(coalesce(x, 0) * 2 + 1) from t where coalesce(x, 0) * 2 + 1 > 100 and v * 2.0 < 1.0"),
+ ("mutate_sort_null_stable", "t |> mutate(z: v * 2.0) |> sort(z, id) |> select(z, id) |> limit(5000);", "select v * 2.0, id from t order by v * 2.0 nulls last, id limit 5000"),
+ ("mutate_group_key", "t |> mutate(m: coalesce(k, 99) * 1) |> group(m) |> agg(n: count());", "select coalesce(k, 99), count(*) from t group by 1 order by 1"),
  ("global_aggs", "t |> agg(n: count(), sx: sum(x), mv: mean(v), r: corr(v, x), lo: min(v));", "select count(*), sum(x), avg(v), corr(v, x), min(v) from t"),
 ]
 for name, q, sql in cases:
