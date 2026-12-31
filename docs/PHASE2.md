@@ -1056,3 +1056,18 @@ GATE narrow radix (int sort <1M >= 1.04x, +-1e9 >= 1.10x; u64, f64, string sort,
 ```
 
 Test: `front/tests/radixnarrow_diff.py` (56 checks per seed) covers i64 with negatives, 62-bit values, key spans of exactly 2^32-1 and 2^32, constant columns, u32, u64, f64 with NaN, inf and -0.0, ascending and descending at 1 and 8 threads against a pre-change binary, one-row and zero-row tables, and plain-Python stable-sort oracles. Its first version queried the wrong table name in the one-row and zero-row cases (4 failures, a test bug, fixed). Seeded bugs: minimum key not subtracted fails 16 `radixnarrow_diff`, 3 `radix_diff` and 15 `psort_diff` checks; one pass too few fails 22, 6 and 29. Also passing in the run: clippy (default and parquet), 20 Rust tests, the other sort and group suites, FFI under heap checking and Wasm parity. A full fresh-export verification is recorded in STATUS.md once it finishes.
+
+
+## DuckDB comparison at 1 and 8 threads after the narrow radix sort (laptop, 24 cores, at this commit; `front/` identical to f3ec00b)
+
+Same script and settings as the earlier tables (`BENCH_T=<threads> python bench/vs_duck.py`), 1M rows, DuckDB 2.0.1 reading the CSV inside each timed query, both tools writing the full result to a file, medians of 7 interleaved runs, outputs identical in every one of the ten cases. One run per setting; figures copied from run output (`/tmp/voo-verify/vsd_summary.txt`), not saved in the repo. Run-to-run noise on this machine is 10-20%.
+
+| Query | 1 thread: voo / DuckDB (ms) | ratio | 8 threads: voo / DuckDB (ms) | ratio |
+|---|---|---|---|---|
+| string group-by (101k groups) | 322.1 / 116.8 | 2.76x | 199.0 / 65.1 | 3.06x |
+| string sort | 710.7 / 558.6 | 1.27x | 336.5 / 158.8 | 2.12x |
+| string contains filter | 200.7 / 77.0 | 2.61x | 67.1 / 34.6 | 1.94x |
+| int group-by (1000 groups) | 145.9 / 74.0 | 1.97x | 73.5 / 32.2 | 2.28x |
+| int sort | 188.2 / 164.1 | 1.15x | 97.0 / 53.9 | 1.80x |
+
+voo is slower than DuckDB on every query in both settings.

@@ -28,6 +28,7 @@ All notable changes to Voo are recorded here, newest first. Format: Keep a Chang
 - Parallel string key coding for group-by: prototype 1.20x faster on 101k keys against a 1.50x bar, not built.
 
 ### Known gaps
+- After the narrow radix sort (outputs identical, voo / DuckDB). 1 thread: string group-by (101k groups) 2.76x, string sort 1.27x, string contains filter 2.61x, int group-by (1000 groups) 1.97x, int sort 1.15x. 8 threads: string group-by (101k groups) 3.06x, string sort 2.12x, string contains filter 1.94x, int group-by (1000 groups) 2.28x, int sort 1.80x. See PHASE2.md.
 - At 8 threads each, after the parallel `to_csv` (e650f70, outputs identical): string group-by (101k groups) 2.81x, string sort 2.08x, string contains filter 2.15x, int group-by (1000 groups) 2.44x, int sort 2.50x (voo / DuckDB). See PHASE2.md.
 - At 8 threads each, after the parallel read (29e88b7, outputs identical): string group-by (101k groups) 3.28x, string sort 2.35x, string contains filter 2.04x, int group-by (1000 groups) 2.02x, int sort 2.59x (voo / DuckDB). See PHASE2.md.
 - At 8 threads each, after the parallel sort (c71b2cd, outputs identical): string group-by (101k groups) 3.37x, string sort 2.51x, string contains filter 2.24x, int group-by (1000 groups) 2.54x, int sort 3.20x (voo / DuckDB). See PHASE2.md.
