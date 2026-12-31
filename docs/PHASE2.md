@@ -163,3 +163,19 @@ Limits: expressions are evaluated row by row like `mutate` (see the cost above);
 - A Wasm component with a custom WIT interface exposing the engine (a WASI command component exists, see above).
 - Sort and group-by: single numeric-key sorts use an 11-bit stable LSD radix over (key, row) pairs (not the Phase 0 kernel itself, which sorts bare u64 values); multi-key and string sorts use a comparison sort. Single-key group-by uses a hash map with a cheap hasher over per-group row-index vectors, not the Phase 0 open-addressing table, so aggregation is not streaming. Measured before projection pushdown, these two changes gave only a small speedup (sort query 705 to 663 ms).
 - Only the native CSV loader and filter are multithreaded; sort, grouping, aggregation and all Wasm builds are single-threaded (parallel aggregation was tried and gave no gain, see above). The only optimizer rule is projection pushdown (plus `sort |> limit` reordering n rows); no predicate pushdown, no fusion, no cost model.
+
+## Vectorised expression evaluation: rejected
+
+Gate not met; code reverted (kept outside the repo). Measurements below.
+| Threads | Query | Row path (ms) | Vector path (ms) | Row / vector |
+|---|---|---|---|---|
+| 1 thread | load only (count) | 57.5 | 56.9 | 1.01x |
+| 1 thread | filter | 224.5 | 174.9 | 1.28x |
+| 1 thread | mutate | 217.3 | 183.5 | 1.18x |
+| 1 thread | agg over expr | 186.4 | 157.8 | 1.18x |
+| default threads | load only (count) | 21.5 | 21.1 | 1.02x |
+| default threads | filter | 100.7 | 95.7 | 1.05x |
+| default threads | mutate | 166.0 | 130.9 | 1.27x |
+| default threads | agg over expr | 136.4 | 117.0 | 1.17x |
+
+Across the three expression queries the row/vector ratio ranged from 1.05x to 1.28x. The gate was all three at 1 thread >= 1.15x: FAIL.
