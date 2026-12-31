@@ -10,7 +10,7 @@ pub enum Col {
     U64(Vec<u64>),
     I64(Vec<i64>),
     F64(Vec<f64>),
-    Str(Vec<String>),
+    Str(StrVec),
     Bool(Vec<bool>),
 }
 
@@ -20,6 +20,73 @@ pub struct Table {
     pub cols: Vec<Col>,
     // One entry per column: None means no nulls, Some(mask) has true for valid rows. Null rows hold a default value in `cols`.
     pub valid: Vec<Option<Vec<bool>>>,
+}
+
+// A string column stored as one byte buffer plus offsets (offs has len + 1 entries). Bytes only ever come from &str pushes, cut at
+// whole-string boundaries, so every slice is valid UTF-8.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StrVec {
+    data: Vec<u8>,
+    offs: Vec<usize>,
+}
+
+impl Default for StrVec {
+    fn default() -> Self {
+        StrVec::new()
+    }
+}
+
+impl StrVec {
+    pub fn new() -> StrVec {
+        StrVec { data: Vec::new(), offs: vec![0] }
+    }
+    pub fn from_strings(v: Vec<String>) -> StrVec {
+        let mut o = StrVec { data: Vec::with_capacity(v.iter().map(|s| s.len()).sum()), offs: Vec::with_capacity(v.len() + 1) };
+        o.offs.push(0);
+        for s in &v {
+            o.push(s);
+        }
+        o
+    }
+    pub fn len(&self) -> usize {
+        self.offs.len() - 1
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub fn push(&mut self, s: &str) {
+        self.data.extend_from_slice(s.as_bytes());
+        self.offs.push(self.data.len());
+    }
+    pub fn get(&self, i: usize) -> &str {
+        let (a, b) = (self.offs[i], self.offs[i + 1]);
+        unsafe { std::str::from_utf8_unchecked(&self.data[a..b]) }
+    }
+    pub fn iter(&self) -> impl Iterator<Item = &str> + '_ {
+        (0..self.len()).map(move |i| self.get(i))
+    }
+    pub fn extend(&mut self, o: StrVec) {
+        let base = self.data.len();
+        self.data.extend_from_slice(&o.data);
+        self.offs.extend(o.offs[1..].iter().map(|x| x + base));
+    }
+    pub fn take(&self, idx: &[usize]) -> StrVec {
+        let total: usize = idx.iter().map(|&i| self.offs[i + 1] - self.offs[i]).sum();
+        let mut out = StrVec { data: Vec::with_capacity(total), offs: Vec::with_capacity(idx.len() + 1) };
+        out.offs.push(0);
+        for &i in idx {
+            out.data.extend_from_slice(&self.data[self.offs[i]..self.offs[i + 1]]);
+            out.offs.push(out.data.len());
+        }
+        out
+    }
+}
+
+impl std::ops::Index<usize> for StrVec {
+    type Output = str;
+    fn index(&self, i: usize) -> &str {
+        self.get(i)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -57,15 +124,8 @@ impl Col {
             Col::U64(v) => Col::U64(idx.iter().map(|&i| v[i]).collect()),
             Col::I64(v) => Col::I64(idx.iter().map(|&i| v[i]).collect()),
             Col::F64(v) => Col::F64(idx.iter().map(|&i| v[i]).collect()),
-            Col::Str(v) => Col::Str(idx.iter().map(|&i| v[i].clone()).collect()),
+            Col::Str(v) => Col::Str(v.take(idx)),
             Col::Bool(v) => Col::Bool(idx.iter().map(|&i| v[i]).collect()),
-        }
-    }
-    // Gather for an index list with no repeats: strings are moved out of the owned column instead of cloned.
-    fn take_unique(self, idx: &[usize]) -> Col {
-        match self {
-            Col::Str(mut v) => Col::Str(idx.iter().map(|&i| std::mem::take(&mut v[i])).collect()),
-            other => other.take(idx),
         }
     }
     fn fmt(&self, i: usize) -> String {
@@ -87,7 +147,7 @@ impl Col {
             Col::U64(v) => V::I(v[i] as i64),
             Col::I64(v) => V::I(v[i]),
             Col::F64(v) => V::F(v[i]),
-            Col::Str(v) => V::S(v[i].clone()),
+            Col::Str(v) => V::S(v[i].to_string()),
             Col::Bool(v) => V::B(v[i]),
         }
     }
@@ -108,11 +168,6 @@ impl Table {
     }
     fn idx(&self, n: &str) -> Result<usize, String> {
         self.names.iter().position(|x| x == n).ok_or_else(|| format!("no column `{}`", n))
-    }
-    fn take_unique(self, idx: &[usize]) -> Table {
-        let valid: Vec<_> = self.valid.iter().map(|v| take_valid(v, idx)).collect();
-        let cols = self.cols.into_iter().map(|c| c.take_unique(idx)).collect();
-        Table { names: self.names, cols, valid }
     }
     fn take(&self, idx: &[usize]) -> Table {
         Table { names: self.names.clone(), cols: self.cols.iter().map(|c| c.take(idx)).collect(), valid: self.valid.iter().map(|v| take_valid(v, idx)).collect() }
@@ -525,7 +580,7 @@ fn mutate_col_rows(t: &Table, ty: &str, e: &Expr) -> Result<(Col, Option<Vec<boo
                     _ => return Err("computed column is not a string".into()),
                 }
             }
-            Col::Str(v)
+            Col::Str(StrVec::from_strings(v))
         }
         _ => return Err(format!("unsupported computed column type `{}`", ty)),
     };
@@ -682,7 +737,7 @@ enum Builder {
     I64(Vec<i64>),
     F64(Vec<f64>),
     Bool(Vec<bool>),
-    Str(Vec<String>),
+    Str(StrVec),
 }
 
 impl Builder {
@@ -693,7 +748,7 @@ impl Builder {
             "i64" => Builder::I64(vec![]),
             "f64" => Builder::F64(vec![]),
             "bool" => Builder::Bool(vec![]),
-            "str" => Builder::Str(vec![]),
+            "str" => Builder::Str(StrVec::new()),
             other => return Err(format!("unsupported column type `{}`", other)),
         })
     }
@@ -704,7 +759,7 @@ impl Builder {
             Builder::I64(v) => v.push(s.trim().parse::<i64>().map_err(|e| e.to_string())?),
             Builder::F64(v) => v.push(s.trim().parse::<f64>().map_err(|e| e.to_string())?),
             Builder::Bool(v) => v.push(s.trim().parse::<bool>().map_err(|e| e.to_string())?),
-            Builder::Str(v) => v.push(s.to_string()),
+            Builder::Str(v) => v.push(s),
         }
         Ok(())
     }
@@ -739,7 +794,7 @@ impl Builder {
             Builder::I64(v) => v.push(0),
             Builder::F64(v) => v.push(0.0),
             Builder::Bool(v) => v.push(false),
-            Builder::Str(v) => v.push(String::new()),
+            Builder::Str(v) => v.push(""),
         }
     }
     fn finish(self) -> Col {
@@ -1414,7 +1469,7 @@ fn aggregate(t: &Table, keys: &[String], specs: &[AggSpec]) -> Result<Table, Str
                 v.iter()
                     .map(|s| {
                         let l = m.len() as u64;
-                        *m.entry(s.as_str()).or_insert(l)
+                        *m.entry(s).or_insert(l)
                     })
                     .collect()
             }
@@ -1734,7 +1789,7 @@ fn exec_plan(plan: &Plan, base: &Path) -> Result<Table, String> {
             }
             let t = exec_plan(input, base)?;
             let keep = filter_keep(expr, &t)?;
-            Ok(t.take_unique(&keep))
+            Ok(t.take(&keep))
         }
         Plan::Mutate { input, cols } => {
             let mut t = exec_plan(input, base)?;
@@ -1769,7 +1824,7 @@ fn exec_plan(plan: &Plan, base: &Path) -> Result<Table, String> {
             }
             let t = exec_plan(input, base)?;
             let m = (*n as usize).min(t.rows());
-            Ok(t.take_unique(&(0..m).collect::<Vec<_>>()))
+            Ok(t.take(&(0..m).collect::<Vec<_>>()))
         }
         Plan::Select { input, cols } => {
             let mut t = exec_plan(input, base)?;

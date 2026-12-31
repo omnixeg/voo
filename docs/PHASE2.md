@@ -643,3 +643,25 @@ Gate, fixed before the run (1 thread, 1M rows, full result written to a file, me
 The code change was reverted. The 1.10x-1.11x int sort gain is below the gate and is not claimed; most of the time in these queries is not in the output formatting.
 
 Test kept: `front/tests/csv_out_diff.py` (16 queries at 1 and 16 threads against a pre-change binary, comparing stdout, stderr, exit code and files written by `write`, plus 2 plain-Python oracle checks using `csv.writer`; 34 checks per seed). Seeded bugs against the experimental code were caught before the revert: strings never quoted (19 failures), embedded quotes not doubled (19), null cells printing the stored default (21).
+
+## String columns stored as one byte buffer plus offsets (`StrVec`): gate passed, kept
+
+Finding: the CSV loader allocated one `String` per string field, and every gather, clone and drop paid for it. A throwaway prototype (no quoting, no null masks, so an upper bound) measured load + filter + drop 1.49x faster with a byte buffer plus offsets than with `Vec<String>`, against a bar of 1.30x set beforehand (load 1.45x, filter 1.24x, drop 5.4x; figures copied from run output, not saved).
+
+Change: `Col::Str` and the string builder now hold a `StrVec` (one `Vec<u8>` plus a `Vec<usize>` of offsets) instead of `Vec<String>`. `Index<usize>` returns `&str`, so most call sites are unchanged. Gather copies bytes (`StrVec::take`), chunk merging shifts offsets (`StrVec::extend`), and `take_unique` was removed because it is no longer needed. `get` uses `from_utf8_unchecked`; this is sound because bytes only ever enter through `push(&str)`, `from_strings` and `extend`, and every slice is cut at a whole-string boundary. Files touched: `exec.rs`, `ffi.rs` (iterates the column), `pq.rs` (builds a `StrVec`).
+
+Gate, fixed before the run (1 thread, 1M rows, medians of 9 interleaved runs, two independent repetitions, both had to pass): string group-by at least 1.10x faster, `contains` filter at least 1.15x, string sort at least 1.05x; string filter, string limit, int sort and int group-by at most 1.05x slower; outputs identical. Result: **PASS** on both repetitions. Old/new:
+
+| Query | Rep 1 | Rep 2 |
+|---|---|---|
+| string group-by (101k groups) | 509.0 -> 416.0 ms (1.22x) | 511.2 -> 417.7 ms (1.22x) |
+| string contains filter | 326.1 -> 249.7 ms (1.31x) | 328.7 -> 254.2 ms (1.29x) |
+| string sort | 970.8 -> 717.2 ms (1.35x) | 967.6 -> 716.8 ms (1.35x) |
+| string filter, select(s) | 355.6 -> 288.6 ms (1.23x) | 354.9 -> 287.0 ms (1.24x) |
+| string limit(500000) | 282.7 -> 232.5 ms (1.22x) | 278.9 -> 225.2 ms (1.24x) |
+| int sort | 271.3 -> 270.6 ms (1.00x) | 265.2 -> 264.1 ms (1.00x) |
+| int group-by (1000 groups) | 190.1 -> 189.4 ms (1.00x) | 191.7 -> 192.0 ms (1.00x) |
+
+Outputs were identical in every case. The figures were copied from run output (`/tmp/voo-verify/ar_summary.txt`), not saved in the repo. These are voo-against-voo ratios; the DuckDB gap was not re-measured after this change.
+
+Test: `front/tests/arena_diff.py` (43 checks per seed) uses a 300k-row file so the parallel loader merges chunks, with empty, multibyte, 3,000-character and quoted multi-line strings, compares 9 queries at 1 and 16 threads with a pre-change binary, and checks Python oracles (group counts and sums, `sort(s, id)` byte order, round-trip of strings in row order). Seeded bugs: merged chunks keeping unshifted offsets fails 19 checks; gather dropping the last row fails 30. Also passing in the run: clippy (default and parquet), 20 Rust tests, `move_diff`, `select_diff`, `csv_out_diff`, and the other suites listed in STATUS.md, plus FFI and capsule under glibc heap checking and Wasm parity. A full fresh-export verification is recorded in STATUS.md.

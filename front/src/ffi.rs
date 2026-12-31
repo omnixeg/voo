@@ -192,7 +192,7 @@ fn col_array_plain(col: Col) -> Result<*mut ArrowArray, String> {
             let mut offsets: Vec<i32> = Vec::with_capacity(v.len() + 1);
             let mut data: Vec<u8> = vec![];
             offsets.push(0);
-            for s in &v {
+            for s in v.iter() {
                 data.extend_from_slice(s.as_bytes());
                 if data.len() > i32::MAX as usize {
                     return Err("string column larger than 2 GiB is not supported".into());

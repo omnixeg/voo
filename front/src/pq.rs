@@ -125,7 +125,7 @@ fn read_one(rg: &dyn RowGroupReader, cd: &ColumnDescriptor, ci: usize, rows: usi
                 return Err(format!("column `{}` has null values; null strings are not supported", name));
             }
             let col = fill(&raw, rows, String::new(), |b| b.as_utf8().map(str::to_string).map_err(|e| format!("column `{}`: {}", name, e)))?;
-            Ok((Col::Str(col), None))
+            Ok((Col::Str(super::StrVec::from_strings(col)), None))
         }
         _ => Err(bad()),
     }
@@ -138,7 +138,7 @@ fn empty(ty: &str) -> Result<Col, String> {
         "i64" => Col::I64(vec![]),
         "f64" => Col::F64(vec![]),
         "bool" => Col::Bool(vec![]),
-        "str" => Col::Str(vec![]),
+        "str" => Col::Str(super::StrVec::new()),
         other => return Err(format!("unsupported column type `{}`", other)),
     })
 }
