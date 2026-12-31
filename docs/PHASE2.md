@@ -1166,3 +1166,21 @@ Two exports of HEAD, each with a timer around key coding in `aggregate` only; bu
 | B: wyhash-style hasher | 241.1 ms | 77.9 ms |
 
 Reading: in the engine the new hasher made key coding about 12 ms slower, although the isolated prototype (same map type, same arena layout) had it about 2x faster than SipHash (23.6 against 46.0 ms). So the hash function is not what limits key coding in the engine, and something about the engine's setting makes the cheaper hash slower. The cause was not found; untested ideas: the data layout or the huge-page allocator changes how the map's memory behaves, or the compiler lays out the engine's loop differently. The key-coding stage is therefore not a hasher problem, and no further hasher experiments are planned. Figures were copied from run output, not saved in the repo.
+
+
+## Huge-page allocator with transparent huge pages disabled: bar missed (cost found)
+
+Question left open by the allocator entry above: what does the allocator cost where THP is unavailable? The system setting could not be changed without root, so each run disabled THP for the process with `prctl(PR_SET_THP_DISABLE)` (the same effect as the setting `never` for that process; the prctl state was read back to confirm it). The old binary (before the allocator, built from the commit before it) and the current binary ran on five queries, 1M rows, medians of 9 interleaved runs, one run; a control ran the current binary with THP on. Bar, fixed before the run: with THP disabled the new binary is at most 1.05x slower than the old one, outputs identical.
+
+Result: **bar MISSED.** Outputs were identical. Run output (copied from `/tmp/voo-verify/thp_summary.txt`, not saved in the repo):
+
+```
+int sort 1T          old(THP off)   242.6 | new(THP off)   266.7 new/old  1.10 | new(THP on)   139.1 old/new(THP on)  1.74x | identical: True | MISS
+int sort 8T          old(THP off)   165.1 | new(THP off)   181.4 new/old  1.10 | new(THP on)    85.9 old/new(THP on)  1.92x | identical: True | MISS
+load k,g 8T          old(THP off)    72.7 | new(THP off)    69.6 new/old  0.96 | new(THP on)    50.6 old/new(THP on)  1.44x | identical: True | ok
+string group-by 1T   old(THP off)   468.0 | new(THP off)   492.3 new/old  1.05 | new(THP on)   311.7 old/new(THP on)  1.50x | identical: True | MISS
+string sort 8T       old(THP off)   434.7 | new(THP off)   447.3 new/old  1.03 | new(THP on)   337.2 old/new(THP on)  1.29x | identical: True | ok
+BAR (THP disabled per process via prctl: new binary <= 1.05x slower than old, identical outputs): FAIL
+```
+
+Reading: with THP unavailable the allocator is up to 1.10x slower than the system allocator (int sort at 1 and 8 threads), 1.05x on string group-by, and about neutral elsewhere; with THP on the same binary is 1.29x-1.92x faster. So the earlier statement that no case is slower holds only where THP can be used. Likely cause (untested): glibc reuses freed large blocks, while this allocator maps fresh zeroed memory for every large allocation. The allocator was NOT changed. A candidate fix, not yet tried and needing its own gate: use the system allocator when THP is unavailable (check once at startup, without allocating). Figures are from one run, with 10-20% noise on this machine.
