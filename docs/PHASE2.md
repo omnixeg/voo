@@ -730,3 +730,19 @@ Same five queries, data and method as the 1-thread tables above (`bench/vs_duck.
 | int sort | 198.8 / 79.9 | 2.49x | 198.8 / 63.3 | 3.14x |
 
 Reading: voo is slower than DuckDB on all five queries at 4 and 8 threads, by 2.5x to 4.1x, a bigger gap than the 1.2x-2.6x at 1 thread. DuckDB gets faster with more threads (for example string sort 625.2 ms at 1 thread to 191.8 ms at 8); voo's times barely change, and some get slightly worse from 4 to 8 threads (within the 10-20% noise on this machine, so no regression is claimed). The 1-thread comparison therefore understates the gap on a multi-core machine. Only the parts of voo that are parallel (the CSV loader split, filter evaluation, radix sort in places) gain from threads; grouping, sorting of strings, and the CSV output are single-threaded. One run per setting; figures were copied from run output (`/tmp/voo-verify/vs_mt_summary.txt`), not saved in the repo. The reason voo does not scale was not profiled here.
+
+## How voo's own time scales with threads (laptop, 24 cores, at 93d20b2; `front/` identical to eb230e1)
+
+voo alone, 1M rows, `VOO_THREADS` = 1, 2, 4, 8, 16, medians of 5 interleaved runs after a warm-up, whole-process wall time in ms.
+
+| Query | 1T | 2T | 4T | 8T | 16T | 1T / 8T |
+|---|---|---|---|---|---|---|
+| load k,g only | 151.7 | 110.8 | 88.5 | 88.1 | 89.0 | 1.72x |
+| load s only | 188.5 | 152.5 | 131.6 | 131.1 | 133.9 | 1.44x |
+| filter v>0.5 -> k | 190.4 | 143.8 | 126.8 | 115.3 | 114.1 | 1.65x |
+| int sort | 260.4 | 223.7 | 195.1 | 192.1 | 195.5 | 1.36x |
+| string sort | 704.3 | 642.8 | 629.2 | 643.3 | 643.2 | 1.09x |
+| int group-by | 189.2 | 150.0 | 127.3 | 129.1 | 126.7 | 1.47x |
+| string group-by | 360.4 | 313.7 | 296.0 | 289.0 | 308.6 | 1.25x |
+
+Reading: nothing gains more than 1.72x from 8 threads, and every query stops improving at about 4 threads. Even the parallel CSV load plateaus at about 88 ms (two integer columns), so a fixed serial part of roughly 85 ms limits all queries; string sort and string group-by are almost entirely serial. Not measured: which serial steps make up that part (candidates: reading and UTF-8 validating the file, merging chunk results, process startup, writing the output). Figures were copied from run output (`/tmp/voo-verify/scale_summary.txt`), not saved in the repo. The 1-thread rows here differ from other tables because this query set and its select/limit wrappers differ.
