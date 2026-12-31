@@ -1,24 +1,27 @@
-01-baselines 1/21 non-2xx-or-3xx
-02-columnar-formats 0/25 non-2xx-or-3xx
-03-sorting 0/18 non-2xx-or-3xx
-04-aggregation 0/8 non-2xx-or-3xx
-05-correlation-stats 1/11 non-2xx-or-3xx
-06-simd 0/16 non-2xx-or-3xx
-07-gpu 0/17 non-2xx-or-3xx
-08-backends 0/21 non-2xx-or-3xx
-09-wasm-universal 0/6 non-2xx-or-3xx
-10-interop-ffi 0/25 non-2xx-or-3xx
-11-lang-design 0/25 non-2xx-or-3xx
-12-memory-runtime 0/19 non-2xx-or-3xx
-13-footprint 0/15 non-2xx-or-3xx
-14-agent-native 0/13 non-2xx-or-3xx
-15-tiny-llm 0/19 non-2xx-or-3xx
-16-post-quantum 0/15 non-2xx-or-3xx
-17-streaming 0/17 non-2xx-or-3xx
-18-optimizer 0/16 non-2xx-or-3xx
-19-benchmarking 0/9 non-2xx-or-3xx
-20-tooling 4/14 non-2xx-or-3xx
-21-distributed 0/17 non-2xx-or-3xx
-22-prior-art 0/23 non-2xx-or-3xx
-23-numerics-semantics 0/15 non-2xx-or-3xx
-24-security-licensing 0/26 non-2xx-or-3xx
+# URL check over the 24 research reports (2026-12-31)
+# report: URLs failing / URLs cited; failing = not HTTP 2xx or 3xx. GitHub API 403s are unauthenticated rate limits and are counted separately.
+01-baselines 1/21 failing, 0 more GitHub-API rate-limited (403)
+02-columnar-formats 0/25 failing, 2 more GitHub-API rate-limited (403)
+03-sorting 0/18 failing, 0 more GitHub-API rate-limited (403)
+04-aggregation 0/8 failing, 0 more GitHub-API rate-limited (403)
+05-correlation-stats 1/11 failing, 1 more GitHub-API rate-limited (403)
+06-simd 0/16 failing, 1 more GitHub-API rate-limited (403)
+07-gpu 1/17 failing, 0 more GitHub-API rate-limited (403)
+08-backends 0/21 failing, 0 more GitHub-API rate-limited (403)
+09-wasm-universal 0/6 failing, 0 more GitHub-API rate-limited (403)
+10-interop-ffi 0/25 failing, 0 more GitHub-API rate-limited (403)
+11-lang-design 0/25 failing, 1 more GitHub-API rate-limited (403)
+12-memory-runtime 0/19 failing, 1 more GitHub-API rate-limited (403)
+13-footprint 0/15 failing, 0 more GitHub-API rate-limited (403)
+14-agent-native 0/13 failing, 0 more GitHub-API rate-limited (403)
+15-tiny-llm 0/19 failing, 0 more GitHub-API rate-limited (403)
+16-post-quantum 0/15 failing, 0 more GitHub-API rate-limited (403)
+17-streaming 0/17 failing, 0 more GitHub-API rate-limited (403)
+18-optimizer 0/16 failing, 0 more GitHub-API rate-limited (403)
+19-benchmarking 0/9 failing, 0 more GitHub-API rate-limited (403)
+20-tooling 0/39 failing, 1 more GitHub-API rate-limited (403)
+21-distributed 0/17 failing, 0 more GitHub-API rate-limited (403)
+22-prior-art 0/23 failing, 1 more GitHub-API rate-limited (403)
+23-numerics-semantics 0/15 failing, 0 more GitHub-API rate-limited (403)
+24-security-licensing 0/26 failing, 0 more GitHub-API rate-limited (403)
+# totals: 403 unique URLs; 392 OK; 8 GitHub-API 403 (rate limit); 3 failing (2 are truncated-prefix extraction artifacts in reports 01 and 05, 1 is the cudf Atom feed, see retry result in the commit message)
