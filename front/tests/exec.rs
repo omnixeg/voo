@@ -139,3 +139,16 @@ fn mutate_computes_columns_with_nulls() {
     assert_eq!(r("m |> mutate(c: a * 2) |> filter(c > 2) |> select(a, c);"), "a,c\n3,6\n");
     assert_eq!(r("m |> mutate(c: a * 2) |> agg(n: count(), s: sum(c));"), "n,s\n3,8\n");
 }
+
+#[test]
+fn aggregates_over_expressions_with_null_groups() {
+    let d = dir();
+    std::fs::write(d.join("ag.csv"), "p,q,g\n2,3,a\n4,5,a\n,6,b\n1,,b\n").unwrap();
+    let h = "table n(p: i64, q: i64, g: str) from \"ag.csv\";\n";
+    let r = |q: &str| run(&format!("{h}{q}\n")).unwrap();
+    // hand-checked: group a: p*q = 6, 20 -> 26; p+q = 5, 9 -> mean 7; min(p*2) = 4. group b: p*q null for both rows -> sum null; p+q null for both -> mean null; min(p*2) = 2 (the row with p=1)
+    assert_eq!(r("n |> group(g) |> agg(s: sum(p * q), m: mean(p + q), n: count(), lo: min(p * 2));"), "g,s,m,n,lo\na,26,7,2,4\nb,,,2,2\n");
+    // rows with both p and q: 2*3+1 = 7 and 4*5+1 = 21 -> 28
+    assert_eq!(r("n |> agg(s: sum(p * q + 1));"), "s\n28\n");
+    assert_eq!(r("n |> agg(s: sum(coalesce(p, 0) + coalesce(q, 0)), c: count());"), "s,c\n21,4\n");
+}

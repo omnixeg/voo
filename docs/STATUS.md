@@ -23,7 +23,7 @@ All of the following passed on a fresh `git archive` export of commit b9459dd (l
 
 ## Honest limits
 - No general speed advantage over DuckDB is established. On 1e6 rows at one thread each, `voo run` took 0.95x of DuckDB's time on group-by, 1.13x on global corr, 1.23x on sort and 1.75x on filter + top 10; ratios carry 10 to 20% noise (one laptop, browser open). The earlier Phase 0 hypothesis that a hand-written radix sort beats a comparison sort did not hold: the best variant is about 1.16x the time of Rust `sort_unstable`.
-- Not built: Parquet input; quoted fields containing newlines; a Wasm component with a custom WIT interface (a WASI command component exists); parallel sort and grouping; predicate pushdown into the scan; aggregates over expressions; string functions; a manylinux or non-Linux wheel.
+- Not built: Parquet input; quoted fields containing newlines; a Wasm component with a custom WIT interface (a WASI command component exists); parallel sort and grouping; predicate pushdown into the scan; string functions; a manylinux or non-Linux wheel.
 - Tried and reverted: parallel aggregation (correct, no speedup); reserving capacity when concatenating loader chunks (no speedup, and the leak check then failed).
 - 103 claims across the research reports are still marked UNVERIFIED; 120 sampled claims were fact-checked (114 confirmed).
 

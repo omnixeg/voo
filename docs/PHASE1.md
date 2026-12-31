@@ -13,7 +13,7 @@ Status: partial. Lives in `front/`, a separate crate (own workspace). It does no
 - Not met: token counts for ASCII vs glyph syntax. No tokenizer was available, so this stays UNVERIFIED.
 
 ## Limits
-- The language covers table declarations, pipelines (filter, sort, limit, select, mutate, group, agg, write) and expressions, including `is_null` and `coalesce`. No joins, string functions, user functions or aggregates over expressions (use `mutate` first). Added after this phase: `mutate`, `is_null`, `coalesce` (see PHASE2.md).
+- The language covers table declarations, pipelines (filter, sort, limit, select, mutate, group, agg, write) and expressions, including `is_null` and `coalesce`. No joins, string functions or user functions. Aggregates over expressions were added after this phase (see PHASE2.md). Added after this phase: `mutate`, `is_null`, `coalesce` (see PHASE2.md).
 - Aggregate type rules (e.g. sum of u32 is u64) are my choice and not validated against DuckDB or Polars.
 - Execution was added in Phase 2 (`voo run`, see PHASE2.md). Written here: `voo plan` shows the operator tree only; the only optimizer rule is projection pushdown.
 - Fuzzing proves no panics on those inputs, not correctness of every diagnostic.

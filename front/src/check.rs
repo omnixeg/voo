@@ -398,6 +398,9 @@ fn stage(input: Val, name: &str, name_span: Span, args: &[Arg], call: Span, diag
             let mut out: Schema = keys.iter().map(|k| (k.clone(), schema.iter().find(|c| &c.0 == k).map(|c| c.1).unwrap_or(Ty::Unknown))).collect();
             let mut aggs: Vec<String> = vec![];
             let mut specs: Vec<AggSpec> = vec![];
+            // Aggregate arguments that are expressions become hidden computed columns in a Mutate stage before the Aggregate.
+            let mut hidden: Vec<(String, String, Expr)> = vec![];
+            let mut schema_x = schema.clone();
             let mut ok = true;
             for a in args {
                 let out_name = match &a.name {
@@ -416,7 +419,39 @@ fn stage(input: Val, name: &str, name_span: Span, args: &[Arg], call: Span, diag
                         continue;
                     }
                 };
-                let ty = match agg_type(f, fspan, fargs, a.value.span, &schema, diags) {
+                let mut rew: Vec<Arg> = Vec::with_capacity(fargs.len());
+                let mut bad = false;
+                for fa in fargs.iter() {
+                    if fa.name.is_some() || matches!(fa.value.kind, ExprKind::Ident(_)) {
+                        rew.push(fa.clone());
+                        continue;
+                    }
+                    let t = type_expr(&fa.value, &schema, diags);
+                    let (hty, tn) = match t {
+                        Ty::Unknown => {
+                            bad = true;
+                            continue;
+                        }
+                        Ty::F64 => (Ty::F64, "f64"),
+                        Ty::Bool => (Ty::Bool, "bool"),
+                        Ty::Str => (Ty::Str, "str"),
+                        _ => (Ty::I64, "i64"),
+                    };
+                    let mut n = hidden.len();
+                    let mut hn = format!("__agg{}", n);
+                    while schema_x.iter().any(|c| c.0 == hn) {
+                        n += 1;
+                        hn = format!("__agg{}", n);
+                    }
+                    hidden.push((hn.clone(), tn.to_string(), fa.value.clone()));
+                    schema_x.push((hn.clone(), hty));
+                    rew.push(Arg { name: None, name_span: None, value: Expr { kind: ExprKind::Ident(hn), span: fa.value.span } });
+                }
+                if bad {
+                    ok = false;
+                    continue;
+                }
+                let ty = match agg_type(f, fspan, &rew, a.value.span, &schema_x, diags) {
                     Some(t) => t,
                     None => {
                         ok = false;
@@ -431,7 +466,7 @@ fn stage(input: Val, name: &str, name_span: Span, args: &[Arg], call: Span, diag
                 specs.push(AggSpec {
                     name: out_name.clone(),
                     func: f.to_string(),
-                    cols: fargs.iter().filter_map(|x| if let ExprKind::Ident(n) = &x.value.kind { Some(n.clone()) } else { None }).collect(),
+                    cols: rew.iter().filter_map(|x| if let ExprKind::Ident(n) = &x.value.kind { Some(n.clone()) } else { None }).collect(),
                 });
                 aggs.push(format!("{} = {}", out_name, a.value.show()));
                 out.push((out_name, ty));
@@ -439,7 +474,8 @@ fn stage(input: Val, name: &str, name_span: Span, args: &[Arg], call: Span, diag
             if !ok {
                 return Val::Bad;
             }
-            Val::Table { plan: Plan::Aggregate { input: Box::new(plan), keys, aggs, specs }, schema: out }
+            let input = if hidden.is_empty() { plan } else { Plan::Mutate { input: Box::new(plan), cols: hidden } };
+            Val::Table { plan: Plan::Aggregate { input: Box::new(input), keys, aggs, specs }, schema: out }
         }
         "mutate" => {
             if args.is_empty() {

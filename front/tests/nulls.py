@@ -50,6 +50,10 @@ cases = [
  ("mutate_filter_agg", "t |> mutate(y: coalesce(x, 0) * 2 + 1, z: v * 2.0) |> filter(y > 100 and z < 1.0) |> agg(n: count(), s: sum(y));", "select count(*), sum(coalesce(x, 0) * 2 + 1) from t where coalesce(x, 0) * 2 + 1 > 100 and v * 2.0 < 1.0"),
  ("mutate_sort_null_stable", "t |> mutate(z: v * 2.0) |> sort(z, id) |> select(z, id) |> limit(5000);", "select v * 2.0, id from t order by v * 2.0 nulls last, id limit 5000"),
  ("mutate_group_key", "t |> mutate(m: coalesce(k, 99) * 1) |> group(m) |> agg(n: count());", "select coalesce(k, 99), count(*) from t group by 1 order by 1"),
+ ("agg_expr_group", "t |> group(k) |> agg(s: sum(x * 2 + 1), m: mean(v * 2.0), lo: min(x - 5), n: count());", "select k, sum(x * 2 + 1), avg(v * 2.0), min(x - 5), count(*) from t group by k order by k nulls last"),
+ ("agg_expr_corr", "t |> agg(r: corr(v * 2.0, x + 1));", "select corr(v * 2.0, x + 1) from t"),
+ ("agg_expr_coalesce_global", "t |> agg(s: sum(coalesce(x, 0)), n: count());", "select sum(coalesce(x, 0)), count(*) from t"),
+ ("agg_expr_after_filter", "t |> filter(x > 0) |> group(j) |> agg(s: sum(x * v));", "select j, sum(x * v) from t where x > 0 group by j order by j nulls last"),
  ("global_aggs", "t |> agg(n: count(), sx: sum(x), mv: mean(v), r: corr(v, x), lo: min(v));", "select count(*), sum(x), avg(v), corr(v, x), min(v) from t"),
 ]
 for name, q, sql in cases:
