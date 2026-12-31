@@ -1756,9 +1756,23 @@ fn exec_plan(plan: &Plan, base: &Path) -> Result<Table, String> {
             Ok(t.take(&(0..m).collect::<Vec<_>>()))
         }
         Plan::Select { input, cols } => {
-            let t = exec_plan(input, base)?;
+            let mut t = exec_plan(input, base)?;
             let idx: Vec<usize> = cols.iter().map(|c| t.idx(c)).collect::<Result<_, _>>()?;
-            Ok(Table { names: cols.clone(), cols: idx.iter().map(|&i| t.cols[i].clone()).collect(), valid: idx.iter().map(|&i| t.valid[i].clone()).collect() })
+            // The table is owned here, so a column used once is moved out instead of cloned; only a column selected twice is cloned.
+            let mut cs: Vec<Option<Col>> = std::mem::take(&mut t.cols).into_iter().map(Some).collect();
+            let mut vs = std::mem::take(&mut t.valid);
+            let mut out_c = Vec::with_capacity(idx.len());
+            let mut out_v = Vec::with_capacity(idx.len());
+            for (p, &i) in idx.iter().enumerate() {
+                if idx[p + 1..].contains(&i) {
+                    out_c.push(cs[i].clone().ok_or("column already moved")?);
+                    out_v.push(vs[i].clone());
+                } else {
+                    out_c.push(cs[i].take().ok_or("column already moved")?);
+                    out_v.push(std::mem::take(&mut vs[i]));
+                }
+            }
+            Ok(Table { names: cols.clone(), cols: out_c, valid: out_v })
         }
         Plan::Write { input, path } => {
             let t = exec_plan(input, base)?;
