@@ -1,6 +1,6 @@
 # Voo project status (2026-12-31)
 
-Branch `voo-phases-0-2` holds 31 local commits on top of `main` (7fcd008). Nothing is pushed. Two designs exist side by side: the pipe-first one in `front/` (follows `docs/PLAN.md`) and the generic imperative one another session left in the repo root (`grammar/voo.ebnf`, `src/main.rs`). Which one wins is undecided; this branch does not touch the root files.
+Branch `voo-phases-0-2` holds 33 local commits on top of `main` (7fcd008). Nothing is pushed. Two designs exist side by side: the pipe-first one in `front/` (follows `docs/PLAN.md`) and the generic imperative one another session left in the repo root (`grammar/voo.ebnf`, `src/main.rs`). Which one wins is undecided; this branch does not touch the root files.
 
 ## Where things are
 | Path | What |
@@ -19,7 +19,7 @@ cd front && cargo build --release
 Tests: `cd front && cargo test`, plus `tests/*.py` (need a Python env with duckdb, polars, pyarrow, numpy, pandas).
 
 ## Verified state
-All of the following passed on a fresh `git archive` export of commit b9459dd (later commits only changed docs): clippy clean; 19 Rust tests in `front` and 7 in `bench/phase0`; `nulls.py` 28, `e2e.py` 12, `distributions.py` 40, `threads_parity.py` 40, `quoted.py` 10, `arrow_ffi.py` 13 and `pycapsule.py` 8 (both also under glibc heap checking), `wasm_parity.py` 10, installed-wheel test 5. Fixtures: 22 valid and 33 invalid programs. Research URLs: 393 of 403 resolve, 8 are GitHub API rate limits, 2 are extraction artifacts.
+All of the following passed on a fresh `git archive` export of commit ac6007f (later commits, if any, only changed docs): clippy clean; 20 Rust tests in `front` and 7 in `bench/phase0`; `nulls.py` 32 (includes `mutate`, `is_null` and expression aggregates), `e2e.py` 12, `distributions.py` 40, `threads_parity.py` 40, `quoted.py` 10, `arrow_ffi.py` 13 and `pycapsule.py` 8 (both also under glibc heap checking), `wasm_parity.py` 10, installed-wheel test 5. Fixtures: 23 valid and 35 invalid programs. Research URLs: 393 of 403 resolve, 8 are GitHub API rate limits, 2 are extraction artifacts.
 
 ## Honest limits
 - No general speed advantage over DuckDB is established. On 1e6 rows at one thread each, `voo run` took 0.95x of DuckDB's time on group-by, 1.13x on global corr, 1.23x on sort and 1.75x on filter + top 10; ratios carry 10 to 20% noise (one laptop, browser open). The earlier Phase 0 hypothesis that a hand-written radix sort beats a comparison sort did not hold: the best variant is about 1.16x the time of Rust `sort_unstable`.
