@@ -28,6 +28,7 @@ Tests: `cd front && cargo test`, plus `tests/*.py` (need a Python env with duckd
 - 103 claims across the research reports are still marked UNVERIFIED; 120 sampled claims were fact-checked (114 confirmed).
 
 ## Decisions waiting for you
+A one-page version with recommended defaults is in `docs/DECISIONS.md`.
 1. Grammar: pipe-first (`front/grammar/voo.ebnf`) or the generic one (`grammar/voo.ebnf`).
 2. The six owner decisions at the end of `docs/PLAN.md`. Decision 2 (Wasm-first or native-first) can use the Phase 0 and wasip2 numbers.
 3. Whether to push the branch to `omnixeg/voo`.
