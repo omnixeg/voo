@@ -8,6 +8,8 @@ Status: partial. `voo run` executes the plan IR (scan, filter, sort, aggregate, 
 
 ## Speed (1e6 rows, voo pinned to core 4, DuckDB 1 thread, best of 3; after projection pushdown)
 
+> Superseded for current numbers: this section predates the parallel CSV loader and parallel filter. See "Speed re-run after parallel loader and filter" below.
+
 DuckDB results are fetched as Arrow tables (an earlier version of this section fetched Python tuples, which inflated DuckDB's time; those numbers were wrong and are replaced). A second bug is also fixed: the CSV+query column used a DuckDB connection with all 24 threads while this heading said 1 thread; it now uses 1 thread, as the other columns did.
 
 | Case | voo total ms | DuckDB query ms (data already loaded) | DuckDB CSV read + query ms | voo / DuckDB (CSV+query) |
@@ -80,6 +82,18 @@ Limits: Linux x86_64 only; the tag is `linux_x86_64`, not `manylinux`, so it is 
 ## Parallel filter (native only)
 `Plan::Filter` in `front/src/exec.rs` splits the rows into up to 16 chunks (for inputs of at least about 65,000 rows), evaluates the predicate per chunk on scoped threads and concatenates the keep-lists in row order. Errors are taken in chunk order, so the first error matches a single-threaded run. Wasm builds stay single-threaded. `front/tests/threads_parity.py` now has 24 checks (3 more filter queries, including `w / (g - 500) > 1`, which divides by zero deep in the data), identical at 1, 2, 4, 7, 16 and 64 threads.
 Speed, unpinned, 5 runs, whole process, min ms, 1 thread vs default: 1e6 rows numeric filter + aggregate 179 vs 76 (2.35x), string filter + aggregate 266 vs 132 (2.02x); 5e6 rows 894 vs 349 (2.56x) and 1319 vs 634 (2.08x). These include the parallel CSV load, so the speedup is for the whole query and not the filter alone. The predicate itself is still evaluated row by row through a value enum that allocates for string comparisons; vectorising it was not done.
+
+## Speed re-run after parallel loader and filter (1e6 rows, 2026-12-31)
+Whole process for voo (start, CSV read, query, CSV text written to a file) vs an in-process DuckDB 2.0.1 call that reads the same CSV and returns an Arrow table. Min of 5 runs, unpinned, laptop with a browser open, one data set.
+
+| Case | voo 1 thread ms | voo default ms | DuckDB 1 thread ms | DuckDB all threads ms | voo 1t / DuckDB 1t | voo default / DuckDB all |
+|---|---|---|---|---|---|---|
+| sort u64 (full output) | 292 | 250 | 288 | 137 | 1.01x | 1.82x |
+| group 1000 keys, 3 aggs | 177 | 133 | 205 | 121 | 0.86x | 1.10x |
+| global corr | 194 | 105 | 168 | 112 | 1.15x | 0.94x |
+| filter + top10 | 350 | 200 | 218 | 126 | 1.61x | 1.59x |
+
+Read as: at equal thread counts voo is slightly faster on the group-by (0.86x), about equal on the sort (1.01x), slower on global corr (1.16x) and slower on filter + top10 (1.61x). At each tool's default thread count voo is 1.82x slower on the sort, 1.10x on the group-by, 0.93x (faster) on global corr, and 1.58x slower on filter + top10. Voo's sort and aggregation are single-threaded, so the sort and group-by gaps at default threads are expected. Single run on one machine with run-to-run noise of about 10%, so ratios within 0.9x to 1.1x are not distinguishable. voo's time includes writing CSV text, which DuckDB's does not, which favours DuckDB. No general speed advantage is established.
 
 ## Not done (so Phase 2 is NOT complete)
 - Packaging: a Linux x86_64 wheel exists (see above); no manylinux build, no macOS or Windows, not published, tested on Python 3.14 only.
