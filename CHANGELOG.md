@@ -27,7 +27,7 @@ All notable changes to Voo are recorded here, newest first. Format: Keep a Chang
 - Release profile with fat LTO and `codegen-units = 1` (speed gate missed: only 2 of 5 queries 1.05x faster; the binary was 18% smaller, which was not gated), owned gather for sort and top-k, buffered `to_csv`, a custom string hasher (1.8x-1.9x slower than SipHash even in isolation), reserving column size before the chunk merge, a hand-written CSV integer parser prototype (not built).
 - Parallel file read and UTF-8 check: prototype 1.40x faster against a 1.50x bar, not built.
 - Parallel string key coding for group-by: prototype 1.20x faster on 101k keys against a 1.50x bar, not built.
-- Wyhash-style string hasher for group-by key coding: 1.94x faster than SipHash in an isolated prototype but 1.00x and 0.98x in the engine against a 1.08x gate; reverted, cause unexplained.
+- Wyhash-style string hasher for group-by key coding: 1.94x faster than SipHash in an isolated prototype but 1.00x and 0.98x in the engine against a 1.08x gate; reverted, cause unexplained. A follow-up diagnostic showed the hasher made key coding slower in the engine (77.9 ms against 65.8 ms), so hashing is not the bottleneck there.
 
 ### Known gaps
 - After the huge-page allocator (outputs identical, voo / DuckDB; THP `madvise`). 1 thread: string group-by (101k groups) 1.82x, string sort 0.90x, string contains filter 1.62x, int group-by (1000 groups) 1.32x, int sort 0.75x. 8 threads: string group-by (101k groups) 2.47x, string sort 1.32x, string contains filter 1.69x, int group-by (1000 groups) 1.51x, int sort 0.99x. Faster than DuckDB: string sort at 1T, int sort at 1T, int sort at 8T. See PHASE2.md.

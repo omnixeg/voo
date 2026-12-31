@@ -1155,3 +1155,14 @@ GATE string hasher (101k-key group-by >= 1.08x; prefix, 1000-key, 1M-unique and 
 ```
 
 The code change was reverted. Unexplained: why a hasher that saved about 20 ms in isolation saved nothing in the engine. Untested candidates: the engine's keys come from the column arena with different memory behaviour, the hash is not the cost in the real loop (the map's probing and cache misses may dominate), or the benchmark data here (a different CSV from the profile run) differs enough. Correctness side: `hash_diff.py` passed at seeds 1 and 7 (14 checks each) with the hasher, and a seeded address-dependent hash was caught (14 failures); all other suites in the run passed. This is the third string-hasher attempt that did not pay off in the engine.
+
+## Diagnostic: why the wyhash-style hasher did not help in the engine (throwaway builds of 08adf9a, outside the repo)
+
+Two exports of HEAD, each with a timer around key coding in `aggregate` only; build B also used the wyhash-style hasher. Same 101k-key CSV, `group(s) |> agg(count(), sum(k))`, 1 thread, medians of 11 interleaved runs, one run.
+
+| Build | Whole process | Key coding |
+|---|---|---|
+| A: SipHash (current code) | 226.2 ms | 65.8 ms |
+| B: wyhash-style hasher | 241.1 ms | 77.9 ms |
+
+Reading: in the engine the new hasher made key coding about 12 ms slower, although the isolated prototype (same map type, same arena layout) had it about 2x faster than SipHash (23.6 against 46.0 ms). So the hash function is not what limits key coding in the engine, and something about the engine's setting makes the cheaper hash slower. The cause was not found; untested ideas: the data layout or the huge-page allocator changes how the map's memory behaves, or the compiler lays out the engine's loop differently. The key-coding stage is therefore not a hasher problem, and no further hasher experiments are planned. Figures were copied from run output, not saved in the repo.
