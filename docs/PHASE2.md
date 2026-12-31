@@ -164,18 +164,27 @@ Limits: expressions are evaluated row by row like `mutate` (see the cost above);
 - Sort and group-by: single numeric-key sorts use an 11-bit stable LSD radix over (key, row) pairs (not the Phase 0 kernel itself, which sorts bare u64 values); multi-key and string sorts use a comparison sort. Single-key group-by uses a hash map with a cheap hasher over per-group row-index vectors, not the Phase 0 open-addressing table, so aggregation is not streaming. Measured before projection pushdown, these two changes gave only a small speedup (sort query 705 to 663 ms).
 - Only the native CSV loader and filter are multithreaded; sort, grouping, aggregation and all Wasm builds are single-threaded (parallel aggregation was tried and gave no gain, see above). The only optimizer rule is projection pushdown (plus `sort |> limit` reordering n rows); no predicate pushdown, no fusion, no cost model.
 
-## Vectorised expression evaluation: rejected
 
-Gate not met; code reverted (kept outside the repo). Measurements below.
+## Vectorised expression evaluation (2026-12-31)
+
+Filters, `mutate` and expression aggregates now evaluate one chunk (65,536 rows by default, `VOO_VEC_CHUNK`) at a time over typed slices instead of row by row. It handles numbers, bools, nulls, `is_null` and same-kind `coalesce`. Strings, mixed-kind `coalesce`, overflow and division by zero return to the row evaluator, so results and error messages stay the same. `VOO_NO_VEC=1` turns it off.
+
+**Equivalence.** `tests/vec_diff.py` generates random typed expressions over data with nulls, NaN, infinities, i64 extremes and u32 max. It compares exit code, stdout and stderr byte for byte across three modes: row path, vector path, and vector path with 7 threads and 97-row chunks. 600 queries (5 categories, tame and wild data, 60 per cell) gave 0 mismatches, including many runtime-error cases. Two seeded bugs (`<` true for equal values; three-valued and/or losing the decided case) were caught (7 and 19 mismatches). The existing suites (nulls, e2e, distributions, threads, quoted, Arrow FFI, PyCapsule, Wasm parity) and 20 Rust tests also pass.
+
+**Speed.** 1e6 rows, median of 9 runs per cell, row and vector runs interleaved, one laptop with ±10-20% run-to-run noise. Times include process start, CSV load and output.
+
 | Threads | Query | Row path (ms) | Vector path (ms) | Row / vector |
 |---|---|---|---|---|
-| 1 thread | load only (count) | 57.5 | 56.9 | 1.01x |
-| 1 thread | filter | 224.5 | 174.9 | 1.28x |
-| 1 thread | mutate | 217.3 | 183.5 | 1.18x |
-| 1 thread | agg over expr | 186.4 | 157.8 | 1.18x |
-| default threads | load only (count) | 21.5 | 21.1 | 1.02x |
-| default threads | filter | 100.7 | 95.7 | 1.05x |
-| default threads | mutate | 166.0 | 130.9 | 1.27x |
-| default threads | agg over expr | 136.4 | 117.0 | 1.17x |
+| 1 thread | load only (count) | 110.8 | 110.8 | 1.00x |
+| 1 thread | filter | 230.5 | 176.1 | 1.31x |
+| 1 thread | mutate | 221.3 | 186.7 | 1.19x |
+| 1 thread | agg over expr | 193.3 | 163.9 | 1.18x |
+| default threads | load only (count) | 65.6 | 63.7 | 1.03x |
+| default threads | filter | 101.1 | 98.7 | 1.02x |
+| default threads | mutate | 179.3 | 142.9 | 1.25x |
+| default threads | agg over expr | 149.5 | 125.2 | 1.19x |
 
-Across the three expression queries the row/vector ratio ranged from 1.05x to 1.28x. The gate was all three at 1 thread >= 1.15x: FAIL.
+Across the three expression queries the row/vector ratio ranged from 1.02x to 1.31x. The gate was all three at 1 thread >= 1.15x: PASS.
+
+
+**Correction.** An earlier commit (197e365) recorded this change as rejected. That was wrong: the timing script's baseline query, a bare `count()`, failed on both paths with 'aggregate over empty input'. Projection pushdown pruned every column, so the table loaded with 0 rows. That bug is fixed separately (`front/tests/count_only.py`), and the timings below were re-taken after the fix.

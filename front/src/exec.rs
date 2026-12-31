@@ -113,7 +113,345 @@ fn take_valid(v: &Option<Vec<bool>>, idx: &[usize]) -> Option<Vec<bool>> {
     if out.iter().all(|&x| x) { None } else { Some(out) }
 }
 
+// ---- Vectorised expression evaluation. It only handles cases it can reproduce exactly; on anything else (strings,
+// mixed-kind coalesce, any overflow or division by zero) it returns Err and the caller uses the row evaluator. ----
+use std::borrow::Cow;
+use std::ops::Range;
+
+enum Nv<'a> {
+    I(Cow<'a, [i64]>),
+    F(Cow<'a, [f64]>),
+    B(Cow<'a, [bool]>),
+    CI(i64),
+    CF(f64),
+    CB(bool),
+}
+
+struct Vc<'a> {
+    v: Nv<'a>,
+    valid: Option<Cow<'a, [bool]>>,
+}
+
+fn vok(m: &Option<Cow<[bool]>>, i: usize) -> bool {
+    m.as_ref().is_none_or(|m| m[i])
+}
+
+fn vand<'a>(a: &Option<Cow<'a, [bool]>>, b: &Option<Cow<'a, [bool]>>) -> Option<Cow<'a, [bool]>> {
+    match (a, b) {
+        (None, None) => None,
+        (Some(x), None) | (None, Some(x)) => Some(x.clone()),
+        (Some(x), Some(y)) => Some(Cow::Owned(x.iter().zip(y.iter()).map(|(&p, &q)| p && q).collect())),
+    }
+}
+
+fn at_i(x: &Nv, i: usize) -> i64 {
+    match x {
+        Nv::I(v) => v[i],
+        Nv::CI(c) => *c,
+        _ => 0,
+    }
+}
+fn at_f(x: &Nv, i: usize) -> f64 {
+    match x {
+        Nv::F(v) => v[i],
+        Nv::CF(c) => *c,
+        Nv::I(v) => v[i] as f64,
+        Nv::CI(c) => *c as f64,
+        _ => f64::NAN,
+    }
+}
+fn at_b(x: &Nv, i: usize) -> bool {
+    match x {
+        Nv::B(v) => v[i],
+        Nv::CB(c) => *c,
+        _ => false,
+    }
+}
+fn k_int(x: &Nv) -> bool {
+    matches!(x, Nv::I(_) | Nv::CI(_))
+}
+fn k_flt(x: &Nv) -> bool {
+    matches!(x, Nv::F(_) | Nv::CF(_))
+}
+fn k_num(x: &Nv) -> bool {
+    k_int(x) || k_flt(x)
+}
+fn k_bool(x: &Nv) -> bool {
+    matches!(x, Nv::B(_) | Nv::CB(_))
+}
+
+fn cmp_code(op: &str) -> Option<u8> {
+    Some(match op {
+        "<" => 0,
+        "<=" => 1,
+        ">" => 2,
+        ">=" => 3,
+        "==" => 4,
+        "!=" => 5,
+        _ => return None,
+    })
+}
+
+fn cmp_ord(code: u8, o: Option<Ordering>) -> bool {
+    match (code, o) {
+        (0, Some(Ordering::Less)) => true,
+        (1, Some(Ordering::Less | Ordering::Equal)) => true,
+        (2, Some(Ordering::Greater)) => true,
+        (3, Some(Ordering::Greater | Ordering::Equal)) => true,
+        (4, Some(Ordering::Equal)) => true,
+        (5, o) => o != Some(Ordering::Equal),
+        _ => false,
+    }
+}
+
+fn vx<'a>(e: &Expr, t: &'a Table, r: &Range<usize>) -> Result<Vc<'a>, ()> {
+    let n = r.len();
+    match &e.kind {
+        ExprKind::Int(v) => Ok(Vc { v: Nv::CI(*v), valid: None }),
+        ExprKind::Float(v) => Ok(Vc { v: Nv::CF(*v), valid: None }),
+        ExprKind::Ident(name) => {
+            if name == "true" {
+                return Ok(Vc { v: Nv::CB(true), valid: None });
+            }
+            if name == "false" {
+                return Ok(Vc { v: Nv::CB(false), valid: None });
+            }
+            let c = t.names.iter().position(|x| x == name).ok_or(())?;
+            let valid = t.valid[c].as_ref().map(|m| Cow::Borrowed(&m[r.clone()]));
+            let v = match &t.cols[c] {
+                Col::U32(x) => Nv::I(Cow::Owned(x[r.clone()].iter().map(|&y| y as i64).collect())),
+                Col::U64(x) => Nv::I(Cow::Owned(x[r.clone()].iter().map(|&y| y as i64).collect())),
+                Col::I64(x) => Nv::I(Cow::Borrowed(&x[r.clone()])),
+                Col::F64(x) => Nv::F(Cow::Borrowed(&x[r.clone()])),
+                Col::Bool(x) => Nv::B(Cow::Borrowed(&x[r.clone()])),
+                Col::Str(_) => return Err(()),
+            };
+            Ok(Vc { v, valid })
+        }
+        ExprKind::Unary { op, e: inner } => {
+            let a = vx(inner, t, r)?;
+            let valid = a.valid.clone();
+            match *op {
+                "not" if k_bool(&a.v) => {
+                    let out: Vec<bool> = (0..n).map(|i| vok(&valid, i) && !at_b(&a.v, i)).collect();
+                    Ok(Vc { v: Nv::B(Cow::Owned(out)), valid })
+                }
+                "-" if k_int(&a.v) => {
+                    let mut out = Vec::with_capacity(n);
+                    for i in 0..n {
+                        out.push(if vok(&valid, i) { at_i(&a.v, i).checked_neg().ok_or(())? } else { 0 });
+                    }
+                    Ok(Vc { v: Nv::I(Cow::Owned(out)), valid })
+                }
+                "-" if k_flt(&a.v) => {
+                    let out: Vec<f64> = (0..n).map(|i| if vok(&valid, i) { -at_f(&a.v, i) } else { 0.0 }).collect();
+                    Ok(Vc { v: Nv::F(Cow::Owned(out)), valid })
+                }
+                _ => Err(()),
+            }
+        }
+        ExprKind::Bin { op, l, r: rhs } => {
+            let a = vx(l, t, r)?;
+            let b = vx(rhs, t, r)?;
+            if *op == "and" || *op == "or" {
+                if !k_bool(&a.v) || !k_bool(&b.v) {
+                    return Err(());
+                }
+                let dec = *op == "or";
+                let mut out = Vec::with_capacity(n);
+                let mut val = Vec::with_capacity(n);
+                let mut allv = true;
+                for i in 0..n {
+                    let x = if vok(&a.valid, i) { Some(at_b(&a.v, i)) } else { None };
+                    let y = if vok(&b.valid, i) { Some(at_b(&b.v, i)) } else { None };
+                    let (v, ok) = if x == Some(dec) || y == Some(dec) {
+                        (dec, true)
+                    } else {
+                        match (x, y) {
+                            (Some(p), Some(q)) => (if dec { p || q } else { p && q }, true),
+                            _ => (false, false),
+                        }
+                    };
+                    allv &= ok;
+                    out.push(v);
+                    val.push(ok);
+                }
+                return Ok(Vc { v: Nv::B(Cow::Owned(out)), valid: if allv { None } else { Some(Cow::Owned(val)) } });
+            }
+            let valid = vand(&a.valid, &b.valid);
+            if let Some(code) = cmp_code(op) {
+                let out: Vec<bool> = if k_int(&a.v) && k_int(&b.v) {
+                    (0..n).map(|i| vok(&valid, i) && cmp_ord(code, Some(at_i(&a.v, i).cmp(&at_i(&b.v, i))))).collect()
+                } else if k_num(&a.v) && k_num(&b.v) {
+                    (0..n).map(|i| vok(&valid, i) && cmp_ord(code, at_f(&a.v, i).partial_cmp(&at_f(&b.v, i)))).collect()
+                } else if k_bool(&a.v) && k_bool(&b.v) {
+                    (0..n).map(|i| vok(&valid, i) && cmp_ord(code, Some(at_b(&a.v, i).cmp(&at_b(&b.v, i))))).collect()
+                } else {
+                    return Err(());
+                };
+                return Ok(Vc { v: Nv::B(Cow::Owned(out)), valid });
+            }
+            let aop = match *op {
+                "+" => 0u8,
+                "-" => 1,
+                "*" => 2,
+                "/" => 3,
+                _ => return Err(()),
+            };
+            if k_int(&a.v) && k_int(&b.v) {
+                let mut out = Vec::with_capacity(n);
+                for i in 0..n {
+                    if !vok(&valid, i) {
+                        out.push(0);
+                        continue;
+                    }
+                    let (x, y) = (at_i(&a.v, i), at_i(&b.v, i));
+                    let z = match aop {
+                        0 => x.checked_add(y),
+                        1 => x.checked_sub(y),
+                        2 => x.checked_mul(y),
+                        _ => {
+                            if y == 0 {
+                                None
+                            } else {
+                                x.checked_div(y)
+                            }
+                        }
+                    };
+                    out.push(z.ok_or(())?);
+                }
+                return Ok(Vc { v: Nv::I(Cow::Owned(out)), valid });
+            }
+            if k_num(&a.v) && k_num(&b.v) {
+                let out: Vec<f64> = (0..n)
+                    .map(|i| {
+                        if !vok(&valid, i) {
+                            return 0.0;
+                        }
+                        let (x, y) = (at_f(&a.v, i), at_f(&b.v, i));
+                        match aop {
+                            0 => x + y,
+                            1 => x - y,
+                            2 => x * y,
+                            _ => x / y,
+                        }
+                    })
+                    .collect();
+                return Ok(Vc { v: Nv::F(Cow::Owned(out)), valid });
+            }
+            Err(())
+        }
+        ExprKind::Call { name, args, .. } => match (name.as_str(), args.len()) {
+            ("is_null", 1) if args[0].name.is_none() => {
+                let a = vx(&args[0].value, t, r)?;
+                let out: Vec<bool> = (0..n).map(|i| !vok(&a.valid, i)).collect();
+                Ok(Vc { v: Nv::B(Cow::Owned(out)), valid: None })
+            }
+            ("coalesce", 2) if args.iter().all(|x| x.name.is_none()) => {
+                let a = vx(&args[0].value, t, r)?;
+                let b = vx(&args[1].value, t, r)?;
+                let v = if k_int(&a.v) && k_int(&b.v) {
+                    Nv::I(Cow::Owned((0..n).map(|i| if vok(&a.valid, i) { at_i(&a.v, i) } else if vok(&b.valid, i) { at_i(&b.v, i) } else { 0 }).collect()))
+                } else if k_flt(&a.v) && k_flt(&b.v) {
+                    Nv::F(Cow::Owned((0..n).map(|i| if vok(&a.valid, i) { at_f(&a.v, i) } else if vok(&b.valid, i) { at_f(&b.v, i) } else { 0.0 }).collect()))
+                } else if k_bool(&a.v) && k_bool(&b.v) {
+                    Nv::B(Cow::Owned((0..n).map(|i| if vok(&a.valid, i) { at_b(&a.v, i) } else if vok(&b.valid, i) { at_b(&b.v, i) } else { false }).collect()))
+                } else {
+                    return Err(());
+                };
+                let valid = if a.valid.is_none() {
+                    None
+                } else {
+                    let m: Vec<bool> = (0..n).map(|i| vok(&a.valid, i) || vok(&b.valid, i)).collect();
+                    if m.iter().all(|&x| x) { None } else { Some(Cow::Owned(m)) }
+                };
+                Ok(Vc { v, valid })
+            }
+            _ => Err(()),
+        },
+        _ => Err(()),
+    }
+}
+
+fn filter_keep_vec(expr: &Expr, t: &Table, r: &Range<usize>) -> Option<Vec<usize>> {
+    if std::env::var_os("VOO_NO_VEC").is_some() {
+        return None;
+    }
+    let vc = vx(expr, t, r).ok()?;
+    match &vc.v {
+        Nv::B(b) => Some((0..r.len()).filter(|&i| vok(&vc.valid, i) && b[i]).map(|i| r.start + i).collect()),
+        Nv::CB(c) => Some(if *c { (0..r.len()).filter(|&i| vok(&vc.valid, i)).map(|i| r.start + i).collect() } else { vec![] }),
+        _ => None,
+    }
+}
+
+fn vec_chunk() -> usize {
+    std::env::var("VOO_VEC_CHUNK").ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or(65536).max(1)
+}
+
+fn mutate_col_vec(t: &Table, ty: &str, e: &Expr) -> Option<(Col, Option<Vec<bool>>)> {
+    if std::env::var_os("VOO_NO_VEC").is_some() {
+        return None;
+    }
+    let n = t.rows();
+    let chunk = vec_chunk();
+    let (mut vi, mut vf, mut vb): (Vec<i64>, Vec<f64>, Vec<bool>) = (vec![], vec![], vec![]);
+    let mut valid: Vec<bool> = Vec::with_capacity(n);
+    let mut any_null = false;
+    let mut s = 0;
+    while s < n {
+        let r = s..(s + chunk).min(n);
+        let len = r.len();
+        let vc = vx(e, t, &r).ok()?;
+        match (ty, &vc.v) {
+            ("i64", Nv::I(x)) => vi.extend_from_slice(x),
+            ("i64", Nv::CI(c)) => vi.extend(std::iter::repeat_n(*c, len)),
+            ("f64", Nv::F(x)) => vf.extend_from_slice(x),
+            ("f64", Nv::CF(c)) => vf.extend(std::iter::repeat_n(*c, len)),
+            ("f64", Nv::I(x)) => vf.extend(x.iter().map(|&y| y as f64)),
+            ("f64", Nv::CI(c)) => vf.extend(std::iter::repeat_n(*c as f64, len)),
+            ("bool", Nv::B(x)) => vb.extend_from_slice(x),
+            ("bool", Nv::CB(c)) => vb.extend(std::iter::repeat_n(*c, len)),
+            _ => return None,
+        }
+        match &vc.valid {
+            Some(m) => {
+                any_null |= m.iter().any(|&b| !b);
+                valid.extend_from_slice(m);
+            }
+            None => valid.extend(std::iter::repeat_n(true, len)),
+        }
+        s = r.end;
+    }
+    if any_null {
+        // Null rows hold a default value, as in the row evaluator.
+        for (i, ok) in valid.iter().enumerate() {
+            if !ok {
+                match ty {
+                    "i64" => vi[i] = 0,
+                    "f64" => vf[i] = 0.0,
+                    _ => vb[i] = false,
+                }
+            }
+        }
+    }
+    let col = match ty {
+        "i64" => Col::I64(vi),
+        "f64" => Col::F64(vf),
+        "bool" => Col::Bool(vb),
+        _ => return None,
+    };
+    Some((col, if any_null { Some(valid) } else { None }))
+}
+
 fn mutate_col(t: &Table, ty: &str, e: &Expr) -> Result<(Col, Option<Vec<bool>>), String> {
+    if let Some(r) = mutate_col_vec(t, ty, e) {
+        return Ok(r);
+    }
+    mutate_col_rows(t, ty, e)
+}
+
+fn mutate_col_rows(t: &Table, ty: &str, e: &Expr) -> Result<(Col, Option<Vec<bool>>), String> {
     let n = t.rows();
     let mut valid = vec![true; n];
     let mut any_null = false;
@@ -1031,6 +1369,9 @@ fn exec_plan(plan: &Plan, base: &Path) -> Result<Table, String> {
             let n = t.rows();
             let ranges = split_rows(n, threads_for(n.saturating_mul(16)));
             let eval_range = |r: std::ops::Range<usize>| -> Result<Vec<usize>, String> {
+                if let Some(k) = filter_keep_vec(expr, &t, &r) {
+                    return Ok(k);
+                }
                 let mut keep = vec![];
                 for i in r {
                     match eval(expr, &t, i)? {
