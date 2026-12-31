@@ -153,7 +153,7 @@ Cost, measured on the build from the fresh export of ac6007f (1e6 rows, whole pr
 | group-by with 3 aggregates over expressions | 1 | 191 | 287 | 1.50x |
 | group-by with 3 aggregates over expressions | 16 | 111 | 206 | 1.86x |
 
-Expression aggregates cost 1.16x to 1.50x at one thread and 1.38x to 1.85x at 16 threads, more with more expressions, because the row-by-row evaluation is single-threaded while the rest of the query is not. Run-to-run noise on this laptop is about 10%.
+Expression aggregates cost 1.17x to 1.50x at one thread and 1.37x to 1.86x at 16 threads, more with more expressions, because the row-by-row evaluation is single-threaded while the rest of the query is not. Run-to-run noise on this laptop is about 10%.
 Limits: expressions are evaluated row by row like `mutate` (see the cost above); `count` takes no argument; hidden column names `__aggN` are reserved in the sense that a table with a column of that name gets the next free number.
 
 ## Not done (so Phase 2 is NOT complete)
