@@ -1,5 +1,5 @@
-You are the lead architect for the Voo programming language. Read /home/osiris/voo-programming-language/docs/BRIEF.md, then every file matching /home/osiris/voo-programming-language/docs/research/[0-9][0-9]-*.md (topic 24 may be missing; note that).
-Write exactly one file: /home/osiris/voo-programming-language/docs/PLAN.md (Markdown, under 1800 words) containing:
+You are the lead architect for the Voo programming language. Read <repo>/docs/BRIEF.md, then every file matching <repo>/docs/research/[0-9][0-9]-*.md (topic 24 may be missing; note that).
+Write exactly one file: <repo>/docs/PLAN.md (Markdown, under 1800 words) containing:
 1. Goals and non-goals, stated realistically (treat "100x faster than everything" as a hypothesis to test per workload, not a promise)
 2. Architecture decisions: one line each for memory layout, execution model, compiler backend, WASM/native targets, interop/FFI, agent-facing diagnostics, each citing the research file number it comes from
 3. Conflicts or tensions between the research reports, and how you resolve them

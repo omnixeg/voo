@@ -70,6 +70,6 @@ Fetched with content returned:
 - https://raw.githubusercontent.com/WebAssembly/proposals/main/README.md
 - https://raw.githubusercontent.com/Fyrd/caniuse/main/features-json/wasm-simd.json
 - https://webassembly.org/features/ (page text only; the support table did not load, nothing taken from it)
-- /home/osiris/voo-programming-language/docs/BRIEF.md (local)
+- <repo>/docs/BRIEF.md (local)
 
 Attempted with no usable content: webassembly.org/roadmap/, github.com/bytecodealliance/wasmtime/releases, caniuse.com/wasm-simd, bytecodealliance.org/articles, and two WebSearch queries.
