@@ -716,3 +716,17 @@ Method: same as the string profile above (a throwaway export of HEAD outside the
 Whole process 112.1 ms; loading both columns alone (`limit(1)`) 74.8 ms in the same session. Inside `aggregate` (35.2 ms in total): key coding 11.3 ms, group-id assignment 7.0 ms, counting sort into the flat index 13.6 ms, aggregation 3.3 ms. The remaining 76.9 ms of the process includes the load (about 75 ms).
 
 Reading: about two thirds of the integer group-by time is the CSV load, and `aggregate` is about a third. Even with `aggregate` at zero, the process would take about 77 ms, against about 82 ms for DuckDB on the same query in `bench/vs_duck.py` (a different data set from this profile, so the comparison is only indicative). The earlier parser prototype missed its bar, so no cheap target is identified for integer group-by. Figures were copied from run output, not saved in the repo.
+
+## DuckDB comparison at 4 and 8 threads each (laptop, 24 cores, at fcaba78; `front/` identical to eb230e1)
+
+Same five queries, data and method as the 1-thread tables above (`bench/vs_duck.py`, now with `BENCH_T=<threads>`; the run used a temporary copy of the script with the same change), 1M rows, voo `VOO_THREADS` and DuckDB `threads` set to the same number, DuckDB reading the CSV inside each timed query, medians of 7 interleaved runs, outputs identical in every case.
+
+| Query | 4 threads: voo / DuckDB (ms) | ratio | 8 threads: voo / DuckDB (ms) | ratio |
+|---|---|---|---|---|
+| string group-by, 101k groups | 289.0 / 85.6 | 3.37x | 303.4 / 74.7 | 4.06x |
+| string sort | 711.9 / 263.6 | 2.70x | 747.7 / 191.8 | 3.90x |
+| string contains filter | 143.1 / 46.3 | 3.09x | 144.2 / 40.9 | 3.52x |
+| int group-by, 1000 groups | 111.4 / 45.0 | 2.48x | 106.3 / 37.8 | 2.81x |
+| int sort | 198.8 / 79.9 | 2.49x | 198.8 / 63.3 | 3.14x |
+
+Reading: voo is slower than DuckDB on all five queries at 4 and 8 threads, by 2.5x to 4.1x, a bigger gap than the 1.2x-2.6x at 1 thread. DuckDB gets faster with more threads (for example string sort 625.2 ms at 1 thread to 191.8 ms at 8); voo's times barely change, and some get slightly worse from 4 to 8 threads (within the 10-20% noise on this machine, so no regression is claimed). The 1-thread comparison therefore understates the gap on a multi-core machine. Only the parts of voo that are parallel (the CSV loader split, filter evaluation, radix sort in places) gain from threads; grouping, sorting of strings, and the CSV output are single-threaded. One run per setting; figures were copied from run output (`/tmp/voo-verify/vs_mt_summary.txt`), not saved in the repo. The reason voo does not scale was not profiled here.

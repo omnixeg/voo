@@ -16,10 +16,10 @@ CASES = [
  ("int group-by (1000 groups)", "t |> group(g) |> agg(c: count(), sk: sum(k));", f"SELECT g, count(*) AS c, sum(k) AS sk FROM {SRC} GROUP BY g", True),
  ("int sort", "t |> sort(k) |> select(k);", f"SELECT k FROM {SRC} ORDER BY k", False),
 ]
-con = duckdb.connect(); con.execute("SET threads=1")
+TH = os.environ.get("BENCH_T", "1"); con = duckdb.connect(); con.execute(f"SET threads={TH}")
 def voo(q):
     with open(f"{d}/q.voo", "w") as f: f.write(H + q + "\n")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("VOO_")}; env["VOO_THREADS"] = "1"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("VOO_")}; env["VOO_THREADS"] = TH
     t0 = time.perf_counter()
     with open(f"{d}/v.csv", "wb") as out: r = subprocess.run([VOO, "run", f"{d}/q.voo"], stdout=out, stderr=subprocess.PIPE, env=env, cwd=d)
     return (time.perf_counter() - t0) * 1000, r.returncode
@@ -30,7 +30,7 @@ def duck(sql):
 def lines(p, srt):
     L = open(p, newline="").read().split("\n")
     return sorted(L) if srt else L
-print("duckdb", duckdb.__version__, "| 1 thread each, 1M rows, median of 7 interleaved", flush=True)
+print("duckdb", duckdb.__version__, f"| {TH} thread(s) each, 1M rows, median of 7 interleaved", flush=True)
 for name, vq, dq, srt in CASES:
     voo(vq); duck(dq)
     tv, td = [], []
