@@ -35,7 +35,7 @@ A one-page version with recommended defaults is in `docs/DECISIONS.md`.
 3. Whether to push the branch to `omnixeg/voo`.
 4. Whether pushdown may skip validating values in rejected rows (PHASE2.md, predicate pushdown section).
 5. Next build item. Parquet (feature `parquet`, `parquet-zstd`), string functions, top-k, quoted newlines, the WIT component and the manylinux wheel now exist; open: a macOS or Windows wheel, parallel grouping, Parquet row-group skipping.
-6. The Colab CLI is signed in and one CPU timing was run (see the Colab section at the end of PHASE2.md; it is not a fair head-to-head). Typing `! colab sessions` does not work for signing in again: it aborts at the code prompt. Use a background `colab sessions` fed from a named pipe, or `colab --auth=adc`.
+6. The Colab CLI is signed in and two CPU timings were run (see the last two sections of PHASE2.md; the first is not a fair head-to-head, the second is like-for-like with matching outputs: voo faster on sort, level on group-by, slower on corr and filter + top 10). Typing `! colab sessions` does not work for signing in again: it aborts at the code prompt. Use a background `colab sessions` fed from a named pipe, or `colab --auth=adc`.
 
 ## Commits on this branch
 Run `git log --oneline main..HEAD` for the current list. It is not copied here because each commit that updated this file would make the copy stale.

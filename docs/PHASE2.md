@@ -472,4 +472,22 @@ One CPU session was created with the Colab CLI, the release binary was uploaded 
 | sort k | 355.6 | 104.8 | 3.39x |
 | filter + top 10 | 305.7 | 13.7 | 22.36x |
 
-**How to read this.** These ratios are not a fair head-to-head and must not be quoted as a speed result. The voo time includes starting the process, parsing the CSV and writing output; the DuckDB time covers a query on a table that was loaded beforehand, so most of the 22x to 25x gaps are the CSV parse that DuckDB did not pay in the timed part. The sort row (CPU-heavy on both sides) is the closest comparison and still shows voo behind. The method differs from the local DuckDB comparison earlier in this document, so the ratios cannot be compared with it. One VM, one session, a different DuckDB version, and the machine is a shared 2-core instance. The point of the run is that the binary built here starts and gives correct output on a different machine and OS image; the script asserted a zero exit status for every voo run, but output values were not compared with DuckDB on the VM.
+**How to read this.** These ratios are not a fair head-to-head and must not be quoted as a speed result. The voo time includes starting the process, parsing the CSV and writing output; the DuckDB time covers a query on a table that was loaded beforehand, so most of the 22x to 25x gaps are the CSV parse that DuckDB did not pay in the timed part. The sort row was the closest comparison; a like-for-like rerun in the next section shows a different picture for it, so this sentence was wrong as first written (it said voo was still behind). The method differs from the local DuckDB comparison earlier in this document, so the ratios cannot be compared with it. One VM, one session, a different DuckDB version, and the machine is a shared 2-core instance. The point of the run is that the binary built here starts and gives correct output on a different machine and OS image; the script asserted a zero exit status for every voo run, but output values were not compared with DuckDB on the VM.
+
+
+## Second machine, like-for-like rerun (2026-12-31)
+
+The previous Colab section timed DuckDB on a pre-loaded table. This rerun fixes that: DuckDB reads the CSV inside every timed query (`read_csv` with the same column types, `set threads=1`), voo runs as a whole process at 1 thread, and the script compares the actual outputs on the VM (group-by rows and values, corr within a relative tolerance of 1e-9, sum, and the top-10 keys). Same kind of session as before: one CPU runtime created with the Colab CLI, only the same release binary uploaded (sha256 starts 5e5885d0b031021d, no username in its strings), session stopped, and a later check showed no active sessions and a balance of 200.00 compute units.
+
+**Machine.** Intel(R) Xeon(R) CPU @ 2.20GHz, 2 cores, Python 3.13.18, DuckDB 1.3.2. 1,000,000 rows, 3 columns, median of 7 runs.
+
+| Query | voo (ms) | DuckDB reading the CSV (ms) | voo / DuckDB |
+|---|---|---|---|
+| group-by 1000 groups | 286.9 | 287.7 | 1.00x |
+| global corr | 484.6 | 297.3 | 1.63x |
+| sort k, sum | 368.1 | 447.8 | 0.82x |
+| filter + top 10 | 478.2 | 303.2 | 1.58x |
+
+Outputs matched DuckDB for all four queries.
+
+**Reading.** Voo is faster on the sort query here and level on the group-by (a ratio of 1.00x is inside the 10 to 20% run-to-run noise). It is slower on global corr and on filter plus top 10. The local laptop comparison earlier in this document showed voo behind on sort (1.23x), so the sort result does not carry over between machines. One VM, one session, a shared 2-core instance, DuckDB 1.3.2 here versus 2.0.1 locally, and the DuckDB time still includes its own query planning and process-internal overhead that voo's whole-process time does not separate out, so this does not establish a general speed advantage in either direction.
