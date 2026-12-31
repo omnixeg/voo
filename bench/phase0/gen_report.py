@@ -1,8 +1,8 @@
 import glob, os, statistics as st, collections, subprocess
-ROOT = "/home/osiris/voo-programming-language"
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 DOC = ROOT + "/docs/PHASE0.md"
 d = collections.defaultdict(list)
-for f in sorted(glob.glob("results/*.csv")):
+for f in sorted(glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), "results", "*.csv"))):
     base = os.path.basename(f)
     for line in open(f):
         p = line.strip().split(",")

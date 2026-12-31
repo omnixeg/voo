@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-P=/home/osiris/voo-programming-language
+P="$(cd "$(dirname "$0")/../.." && pwd)"
 JOBS="${JOBS:-6}"
 cd "$P" || exit 1
 grep -v '^\s*$' tools/research/topics.txt | \

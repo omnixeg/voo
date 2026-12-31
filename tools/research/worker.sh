@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -u
-P=/home/osiris/voo-programming-language
+P="$(cd "$(dirname "$0")/../.." && pwd)"
 slug="$1"; title="$2"; focus="$3"
 out="$P/docs/research/$slug.md"
 log="$P/docs/research/logs/$slug.log"
