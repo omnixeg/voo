@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "voo"
+version = "0.0.1"
+description = "Voo pipe-first data query engine exposed through the Arrow PyCapsule stream protocol"
+requires-python = ">=3.9"
+dependencies = []
+
+[tool.setuptools]
+packages = ["voo"]
+
+[tool.setuptools.package-data]
+voo = ["libvoo_front.so"]

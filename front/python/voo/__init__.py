@@ -36,7 +36,10 @@ class VooError(RuntimeError):
 def _load():
     global _lib
     if _lib is None:
-        path = os.environ.get("VOO_LIB") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "target", "release", "libvoo_front.so")
+        here = os.path.dirname(os.path.abspath(__file__))
+        bundled = os.path.join(here, "libvoo_front.so")
+        dev = os.path.join(here, "..", "..", "target", "release", "libvoo_front.so")
+        path = os.environ.get("VOO_LIB") or (bundled if os.path.exists(bundled) else dev)
         lib = ctypes.CDLL(path)
         lib.voo_run_stream.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint64), ctypes.c_char_p, ctypes.c_size_t]
         lib.voo_run_stream.restype = ctypes.c_int

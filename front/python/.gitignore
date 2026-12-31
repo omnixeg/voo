@@ -1,0 +1,5 @@
+voo/libvoo_front.so
+build
+dist
+*.egg-info
+__pycache__
