@@ -374,3 +374,23 @@ Both sort paths without a limit stay within 1.05x. Larger limits gain less (limi
 **Result: gate failed** (31-bit range at 1 thread: 1.05x stage speedup against the required 1.25x). Outputs were identical in every run. The change was reverted. Halving the number of passes did not halve the time, so the passes are not the bottleneck; I did not find out what is, and the measurement does not say.
 
 **Tests kept.** `tests/radix_diff.py` (22 checks per seed) compares `sort` on nine columns (narrow ranges, a range near 2^62, the full u64 top, u32, f64 near 100, a constant column, i64 extremes, ranges straddling zero), ascending and descending, with a plain-Python stable order, plus four tiny inputs. It passed for 2 seeds with the change in place and passes on the reverted code. Two seeded bugs in the changed code were caught (too few passes: 15 failing checks; minimum not subtracted: 5). Clippy and the 20 Rust tests were clean after the revert.
+
+
+## Global aggregate without the counting sort: tried and rejected (2026-12-31)
+
+**Question.** A query with a Parquet table and a one-column count spent 188 ms in the executor, of which a throwaway timed copy showed 32 ms reading the file, 64 ms decoding, 29 ms appending row-group chunks and the rest elsewhere. For aggregates with no group key, `aggregate` still builds one group id per row and counting-sorts the row indices into a flat array although there is exactly one group holding every row in order. The change skipped that work (`VOO_NO_GLOBAL_FAST=1` restores it).
+
+**Gate, fixed before the run:** global count+sum total at least 1.08x faster at 1 thread, group-by total at most 1.05x slower, outputs identical. 2,000,000 rows, 11 runs per cell, binary order alternating, one laptop with ±10-20% noise:
+
+| Threads | Query | Before (ms) | After (ms) | Before / after |
+|---|---|---|---|---|
+| 1 thread | global count+sum | 297.4 | 285.2 | 1.04x |
+| 1 thread | global corr | 340.5 | 341.5 | 1.00x |
+| 1 thread | group-by (unchanged) | 314.5 | 323.3 | 0.97x |
+| default | global count+sum | 125.3 | 116.8 | 1.07x |
+| default | global corr | 214.9 | 208.1 | 1.03x |
+| default | group-by (unchanged) | 200.9 | 204.5 | 0.98x |
+
+**Result: gate failed** (global count+sum at 1 thread: 1.04x against the required 1.08x). Outputs were identical in every run. The change was reverted.
+
+**Tests kept.** `tests/global_diff.py` (42 checks per seed) compares ten global-aggregate queries (count, sum, min, max, mean, corr, filters that keep all, some or no rows, an expression aggregate, a string function) on tame and wild data (NaN, infinities, i64 extremes, u32 maximum, nulls) at 1 and 16 threads with the fast path off against on, and checks count, sum, min and max of one column against a plain-Python oracle. After the revert the comparison part compares the same code with itself and proves nothing; the oracle checks stay meaningful. Two seeded bugs in the changed code were caught (last row dropped: 28 failing checks; rows in reverse order: 4). Clippy and the 20 Rust tests were clean after the revert.
