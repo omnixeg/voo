@@ -54,6 +54,37 @@ impl StrVec {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    pub fn par_concat(parts: Vec<StrVec>) -> StrVec {
+        let rows: usize = parts.iter().map(|p| p.len()).sum();
+        let bytes: usize = parts.iter().map(|p| p.data.len()).sum();
+        let mut data = vec![0u8; bytes];
+        let mut offs = vec![0usize; rows + 1];
+        offs[rows] = bytes;
+        {
+            let (mut d_rest, mut o_rest): (&mut [u8], &mut [usize]) = (data.as_mut_slice(), &mut offs[..rows]);
+            let mut jobs = Vec::with_capacity(parts.len());
+            let mut base = 0usize;
+            for p in &parts {
+                let (d, d2) = d_rest.split_at_mut(p.data.len());
+                let (o, o2) = o_rest.split_at_mut(p.len());
+                d_rest = d2;
+                o_rest = o2;
+                jobs.push((d, o, p, base));
+                base += p.data.len();
+            }
+            std::thread::scope(|s| {
+                for (d, o, p, base) in jobs {
+                    s.spawn(move || {
+                        d.copy_from_slice(&p.data);
+                        for (dst, &src) in o.iter_mut().zip(&p.offs[..p.len()]) {
+                            *dst = base + src;
+                        }
+                    });
+                }
+            });
+        }
+        StrVec { data, offs }
+    }
     pub fn push(&mut self, s: &str) {
         self.data.extend_from_slice(s.as_bytes());
         self.offs.push(self.data.len());
@@ -763,17 +794,6 @@ impl Builder {
         }
         Ok(())
     }
-    fn append(&mut self, o: Builder) {
-        match (self, o) {
-            (Builder::U32(a), Builder::U32(b)) => a.extend(b),
-            (Builder::U64(a), Builder::U64(b)) => a.extend(b),
-            (Builder::I64(a), Builder::I64(b)) => a.extend(b),
-            (Builder::F64(a), Builder::F64(b)) => a.extend(b),
-            (Builder::Bool(a), Builder::Bool(b)) => a.extend(b),
-            (Builder::Str(a), Builder::Str(b)) => a.extend(b),
-            _ => unreachable!("builders of one column always have the same type"),
-        }
-    }
     fn len(&self) -> usize {
         match self {
             Builder::U32(v) => v.len(),
@@ -1171,6 +1191,46 @@ fn load(base: &Path, path: &str, cols: &[String]) -> Result<Table, String> {
     load_text(&text, &full, cols)
 }
 
+fn par_concat<T: Copy + Default + Send + Sync>(parts: Vec<Vec<T>>) -> Vec<T> {
+    let total: usize = parts.iter().map(|p| p.len()).sum();
+    let mut out = vec![T::default(); total];
+    let mut rest = out.as_mut_slice();
+    let mut jobs = Vec::with_capacity(parts.len());
+    for p in &parts {
+        let (dst, r) = rest.split_at_mut(p.len());
+        rest = r;
+        jobs.push((dst, p));
+    }
+    std::thread::scope(|s| {
+        for (dst, p) in jobs {
+            s.spawn(move || dst.copy_from_slice(p));
+        }
+    });
+    out
+}
+
+macro_rules! unwrap_b {
+    ($bs:expr, $variant:ident) => {
+        $bs.into_iter()
+            .map(|b| match b {
+                Builder::$variant(v) => v,
+                _ => unreachable!("builders of one column always have the same type"),
+            })
+            .collect()
+    };
+}
+
+fn merge_builders(bs: Vec<Builder>) -> Builder {
+    match &bs[0] {
+        Builder::U32(_) => Builder::U32(par_concat(unwrap_b!(bs, U32))),
+        Builder::U64(_) => Builder::U64(par_concat(unwrap_b!(bs, U64))),
+        Builder::I64(_) => Builder::I64(par_concat(unwrap_b!(bs, I64))),
+        Builder::F64(_) => Builder::F64(par_concat(unwrap_b!(bs, F64))),
+        Builder::Bool(_) => Builder::Bool(par_concat(unwrap_b!(bs, Bool))),
+        Builder::Str(_) => Builder::Str(StrVec::par_concat(unwrap_b!(bs, Str))),
+    }
+}
+
 fn load_text(text: &str, full: &Path, cols: &[String]) -> Result<Table, String> {
     let hdr_end = text.find('\n').map_or(text.len(), |i| i + 1);
     let header = text.lines().next().ok_or_else(|| format!("{} is empty", full.display()))?;
@@ -1213,16 +1273,24 @@ fn load_text(text: &str, full: &Path, cols: &[String]) -> Result<Table, String> 
             Ok(_) => results.into_iter().nth(bad).unwrap().map(|_| unreachable!()),
         };
     }
-    let mut it = results.into_iter();
-    let (mut builders, mut nulls) = it.next().unwrap()?;
-    for r in it {
-        let (bs, ns) = r?;
-        for (k, (a, b)) in builders.iter_mut().zip(bs).enumerate() {
-            let off = a.len();
-            nulls[k].extend(ns[k].iter().map(|p| p + off));
-            a.append(b);
+    let mut parts: Vec<Chunk> = results.into_iter().collect::<Result<_, _>>()?;
+    let (builders, nulls) = if parts.len() == 1 {
+        parts.pop().unwrap()
+    } else {
+        // Each worker copies its own chunk into a disjoint slice of the final column, so the destination pages are first touched in parallel.
+        let ncols = parts[0].0.len();
+        let mut nulls: Vec<Vec<usize>> = vec![vec![]; ncols];
+        let mut cols: Vec<Vec<Builder>> = (0..ncols).map(|_| Vec::with_capacity(parts.len())).collect();
+        let mut offs = vec![0usize; ncols];
+        for (bs, ns) in parts {
+            for (k, b) in bs.into_iter().enumerate() {
+                nulls[k].extend(ns[k].iter().map(|p| p + offs[k]));
+                offs[k] += b.len();
+                cols[k].push(b);
+            }
         }
-    }
+        (cols.into_iter().map(merge_builders).collect::<Vec<_>>(), nulls)
+    };
     let total = builders.first().map_or(0, |b| b.len());
     let valid: Vec<Option<Vec<bool>>> = nulls
         .iter()
