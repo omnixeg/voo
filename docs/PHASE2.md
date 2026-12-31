@@ -338,3 +338,12 @@ Both sort paths without a limit stay within 1.05x. Larger limits gain less (limi
 **Result: gate failed** (1,000,000 groups at 1 thread: 1.08x stage speedup against the required 1.10x). Outputs were identical in every run. The change was reverted; the gain is real but small, and the other cells moved within noise.
 
 **Tests kept.** `tests/group_diff.py` (26 checks per seed) compared the radix path with the comparison path on random data with i64 extremes, NaN, infinities, nulls, strings and multi-key groups, and checks group keys and counts for four integer columns against a plain-Python oracle; all passed for 3 seeds with the radix code in place, and three seeded bugs were caught (groups ordered descending: 16 failing checks; permutation not applied: 16; i64 sign flip dropped from the key encoding: 8). With the change reverted, the radix-versus-comparison part of the test compares the same code path with itself and proves nothing; the oracle checks remain meaningful. Clippy and the 20 Rust tests were clean after the revert.
+
+
+## manylinux_2_28 wheel (2026-12-31)
+
+`front/python/build_manylinux.sh` compiles `libvoo_front.so` inside the `quay.io/pypa/manylinux_2_28_x86_64` container (glibc 2.28), using the host's Rust toolchain mounted read-only, and fails if the library needs a newer glibc. It then builds the wheel with `uv` (the platform tag comes from the new `VOO_PLAT` override in `setup.py`; without it the tag is unchanged and a host build still produces `py3-none-linux_x86_64`), installs it into a fresh venv in the same container and runs `python/manylinux_smoke.py` (a group-by through the Arrow stream and a compile-error check).
+
+**Result.** Highest glibc symbol needed: `GLIBC_2.28` (the host build needed GLIBC_2.34). Wheel: `voo-0.0.1-py3-none-manylinux_2_28_x86_64.whl`. `auditwheel show` reports it consistent with the `manylinux_2_28_x86_64` tag. In the glibc 2.28 container both smoke checks passed. **Negative control:** a wheel built from the host library but labelled manylinux_2_28 fails to import in the same container (`version `GLIBC_2.32' not found`), so the test can fail.
+
+**Limits.** x86_64 only; the smoke test ran on one Python (3.12) and one pyarrow version, in one container; the wheel was not uploaded or installed on another distribution; no macOS or Windows wheel. The script mounts the host Rust toolchain, so it needs a host `rustc` that runs on glibc 2.28 or newer.
