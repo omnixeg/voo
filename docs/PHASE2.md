@@ -261,3 +261,38 @@ A table whose path ends in `.parquet` is read by `front/src/pq.rs`, compiled onl
 | DuckDB, Parquet (in-process) | 50.1 |
 
 Parquet is 1.66x faster than CSV in voo, and voo's Parquet read is 4.42x slower than DuckDB's. Outputs were identical between CSV and Parquet. No speed advantage over DuckDB is claimed.
+
+
+## Top-k for sort followed by limit (2026-12-31)
+
+`sort(...) |> limit(k)` with 8k < rows now selects the k first rows without sorting everything; `VOO_NO_TOPK=1` turns it off. The result is exactly a stable sort followed by `limit(k)`: ties are broken by original row index. A single null-free numeric key compares precomputed order-preserving u64 keys; any other key list uses a generic comparator (nulls last in both directions). Both keep a buffer of up to 2k candidates and skip rows that cannot beat the current k-th best.
+
+**Equivalence.** `tests/topk.py` runs 240 random `sort |> limit` queries per seed (1 to 3 keys over i64, f64, u32 and str columns, with nulls, heavy ties, NaN, infinities, -0, i64 extremes, optional filter, asc or desc, limits on both sides of the threshold) with the top-k path at 1 and 16 threads against the full-sort path (`VOO_NO_TOPK=1`): 0 mismatches for each of 3 seeds. It also has 11 fixed edge cases and 24 checks of single i64 and u32 keys against a plain-Python stable order. The Python oracle exists because a seeded bug that stopped inverting descending keys was first missed: the full-sort path shares the key encoding, so the comparison was not independent. With the oracle that bug fails every `sort(w desc)` check. Seeded bugs caught by the comparison test (failing checks): ties in descending row order (23), leftover candidates not cut to k (2), skip test flipped (23), generic path without the row-index tiebreak (28). All other suites pass, clippy has 0 warnings and the 20 Rust tests pass.
+
+**How the speed gate was reached, including failures.** The gate that counts was fixed before its run: at 1 thread the sort stage of the limit-10 queries must be at least 5x faster, with identical outputs and the unchanged no-limit path at most 1.05x slower. Earlier attempts: (1) select over an index with a 2x total-time gate gave 1.31x total on `sort(k) |> limit(10)`, and that gate was badly designed because loading is about half the time; (2) a threshold scan with the generic comparator gave 3.7x on the sort stage, a fail; (3) the u64-key version printed PASS, but the script subtracted a drifting baseline and some stage times came out negative, so that result was discarded; (4) a paired design gave 2.5x, but its baseline loaded one column while the query loads three, so it was confounded; (5) the corrected paired run with an all-column baseline is the table below.
+
+2,000,000 rows, 3 columns, median of 9 paired runs, one laptop with ±10-20% noise. Sort stage = query time minus an all-column load (`limit(1)`), measured back to back for each binary; the stage ratio uses a 5 ms floor.
+
+| Threads | Query | Total (ms) before -> after | Total ratio | Sort stage (ms) before -> after | Stage ratio |
+|---|---|---|---|---|---|
+| 1 thread | sort k, limit 10 | 438.7 -> 310.4 | 1.41x | 158.2 -> 23.0 | 6.9x |
+| 1 thread | sort g,k, limit 10 | 745.8 -> 293.2 | 2.54x | 466.7 -> 6.4 | 73.4x |
+| 1 thread | sort k, limit 1000 | 427.4 -> 308.9 | 1.38x | 150.8 -> 19.8 | 7.6x |
+| 1 thread | sort k, limit 100000 | 469.7 -> 351.5 | 1.34x | 193.6 -> 64.1 | 3.0x |
+| 1 thread | sort k, no limit (unchanged path) | 486.9 -> 516.4 | 0.94x | 206.7 -> 223.3 | 0.9x |
+| default | sort k, limit 10 | 310.3 -> 180.2 | 1.72x | 154.3 -> 25.8 | 6.0x |
+| default | sort g,k, limit 10 | 638.0 -> 170.2 | 3.75x | 471.4 -> 14.6 | 32.4x |
+| default | sort k, limit 1000 | 304.4 -> 179.3 | 1.70x | 153.4 -> 25.2 | 6.1x |
+| default | sort k, limit 100000 | 336.8 -> 218.7 | 1.54x | 176.9 -> 59.1 | 3.0x |
+| default | sort k, no limit (unchanged path) | 378.4 -> 372.5 | 1.02x | 219.0 -> 217.9 | 1.0x |
+
+The limit-10 queries at 1 thread passed the 5x stage gate. The script's overall line for that run read FAIL because the unchanged path measured 1.06x of its old total in that single run. The same code path measured 1.00x, 0.99x, 1.00x and 0.98x in four earlier runs, so it was re-measured in a dedicated run (13 runs per cell, binary order alternating, same threshold, outputs identical):
+
+| Threads | Query | Before (ms) | After (ms) | After / before |
+|---|---|---|---|---|
+| 1 thread | sort(k) no limit | 494.7 | 495.5 | 1.00x |
+| 1 thread | sort(g,k) no limit | 867.3 | 874.1 | 1.01x |
+| default | sort(k) no limit | 390.3 | 380.2 | 0.97x |
+| default | sort(g,k) no limit | 760.0 | 748.9 | 0.99x |
+
+Both sort paths without a limit stay within 1.05x. Larger limits gain less (limit 100,000 is about 3x on the stage at 1 thread). No claim is made about parallel sort, and DuckDB's top-10 on in-memory data is still far faster than voo's total, which includes CSV loading.

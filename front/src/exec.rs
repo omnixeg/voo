@@ -1110,11 +1110,7 @@ fn radix_perm(keys: Vec<u64>) -> Vec<usize> {
     a.into_iter().map(|(_, i)| i as usize).collect()
 }
 
-fn radix_sorted(t: &Table, kc: &[(usize, bool)]) -> Option<Vec<usize>> {
-    if kc.len() != 1 || t.rows() >= u32::MAX as usize {
-        return None;
-    }
-    let (c, desc) = kc[0];
+fn sort_keys(t: &Table, c: usize, desc: bool) -> Option<Vec<u64>> {
     if t.valid[c].is_some() {
         return None;
     }
@@ -1130,7 +1126,15 @@ fn radix_sorted(t: &Table, kc: &[(usize, bool)]) -> Option<Vec<usize>> {
             *k = !*k;
         }
     }
-    Some(radix_perm(keys))
+    Some(keys)
+}
+
+fn radix_sorted(t: &Table, kc: &[(usize, bool)]) -> Option<Vec<usize>> {
+    if kc.len() != 1 || t.rows() >= u32::MAX as usize {
+        return None;
+    }
+    let (c, desc) = kc[0];
+    Some(radix_perm(sort_keys(t, c, desc)?))
 }
 
 // Aggregates ignore null inputs (a row is skipped if any argument column is null there); a group with no valid input
@@ -1429,8 +1433,94 @@ pub fn run(plan: &Plan, base: &Path) -> Result<Table, String> {
     exec_plan(&prune(plan, None), base)
 }
 
+// Total order used by top-k selection: the sort keys (nulls last in both directions), then the row index, which makes
+// the first k rows identical to a stable sort followed by `limit(k)`.
+fn cmp_rows(t: &Table, kc: &[(usize, bool)], a: usize, b: usize) -> Ordering {
+    for &(c, d) in kc {
+        let (na, nb) = match &t.valid[c] {
+            Some(m) => (!m[a], !m[b]),
+            None => (false, false),
+        };
+        if na || nb {
+            if na && nb {
+                continue;
+            }
+            return if na { Ordering::Greater } else { Ordering::Less };
+        }
+        let o = t.cols[c].cmp_at(a, b);
+        let o = if d { o.reverse() } else { o };
+        if o != Ordering::Equal {
+            return o;
+        }
+    }
+    a.cmp(&b)
+}
+
+// Single null-free numeric key: compare precomputed order-preserving u64 keys. Rows arrive in index order, so a row whose
+// key is not below the current k-th best can never enter the first k of a stable sort.
+fn topk_keys(keys: &[u64], k: usize) -> Vec<usize> {
+    let mut cand: Vec<(u64, usize)> = Vec::with_capacity(2 * k);
+    let mut worst: Option<u64> = None;
+    for (i, &key) in keys.iter().enumerate() {
+        if let Some(w) = worst {
+            if key >= w {
+                continue;
+            }
+        }
+        cand.push((key, i));
+        if cand.len() == 2 * k {
+            cand.select_nth_unstable(k - 1);
+            cand.truncate(k);
+            worst = Some(cand[k - 1].0);
+        }
+    }
+    if cand.len() > k {
+        cand.select_nth_unstable(k - 1);
+        cand.truncate(k);
+    }
+    cand.sort_unstable();
+    cand.into_iter().map(|(_, i)| i).collect()
+}
+
+fn topk_rows(t: &Table, kc: &[(usize, bool)], k: usize) -> Vec<usize> {
+    if k == 0 {
+        return vec![];
+    }
+    if let [(c, desc)] = kc {
+        if let Some(keys) = sort_keys(t, *c, *desc) {
+            return topk_keys(&keys, k);
+        }
+    }
+    // Keep up to 2k candidates; when full, keep the k smallest. Rows that cannot beat the current k-th best are skipped
+    // with one comparison. Rows arrive in index order, so a tie with the worst row always loses.
+    let mut idx: Vec<usize> = Vec::with_capacity(2 * k);
+    let mut worst: Option<usize> = None;
+    for i in 0..t.rows() {
+        if let Some(w) = worst {
+            if cmp_rows(t, kc, i, w) != Ordering::Less {
+                continue;
+            }
+        }
+        idx.push(i);
+        if idx.len() == 2 * k {
+            idx.select_nth_unstable_by(k - 1, |&a, &b| cmp_rows(t, kc, a, b));
+            idx.truncate(k);
+            worst = Some(idx[k - 1]);
+        }
+    }
+    if idx.len() > k {
+        idx.select_nth_unstable_by(k - 1, |&a, &b| cmp_rows(t, kc, a, b));
+        idx.truncate(k);
+    }
+    idx.sort_unstable_by(|&a, &b| cmp_rows(t, kc, a, b));
+    idx
+}
+
 fn sorted_perm(input: &Plan, keys: &[(String, bool)], base: &Path) -> Result<(Table, Vec<usize>), String> {
-    let t = exec_plan(input, base)?;
+    sort_table(exec_plan(input, base)?, keys)
+}
+
+fn sort_table(t: Table, keys: &[(String, bool)]) -> Result<(Table, Vec<usize>), String> {
             let kc: Vec<(usize, bool)> = keys.iter().map(|(k, d)| t.idx(k).map(|i| (i, *d))).collect::<Result<_, _>>()?;
             let fast = radix_sorted(&t, &kc);
             let done = fast.is_some();
@@ -1524,8 +1614,15 @@ fn exec_plan(plan: &Plan, base: &Path) -> Result<Table, String> {
         Plan::Aggregate { input, keys, specs, .. } => aggregate(&exec_plan(input, base)?, keys, specs),
         Plan::Limit { input, n } => {
             if let Plan::Sort { input: si, keys } = input.as_ref() {
-                let (t, idx) = sorted_perm(si, keys, base)?;
-                let m = (*n as usize).min(idx.len());
+                let t = exec_plan(si, base)?;
+                let k = *n as usize;
+                if k.saturating_mul(8) < t.rows() && std::env::var_os("VOO_NO_TOPK").is_none() {
+                    let kc: Vec<(usize, bool)> = keys.iter().map(|(c, d)| t.idx(c).map(|i| (i, *d))).collect::<Result<_, _>>()?;
+                    let idx = topk_rows(&t, &kc, k);
+                    return Ok(t.take(&idx));
+                }
+                let (t, idx) = sort_table(t, keys)?;
+                let m = k.min(idx.len());
                 return Ok(t.take(&idx[..m]));
             }
             let t = exec_plan(input, base)?;
