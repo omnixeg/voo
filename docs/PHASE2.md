@@ -903,3 +903,18 @@ Same script and settings as the previous 8-thread table (`BENCH_T=8 python bench
 | int sort | 162.6 / 62.7 | 2.59x |
 
 Previous 8-thread ratios (after the parallel sort, before the parallel read): string group-by 3.37x, string sort 2.51x, string contains filter 2.24x, int group-by 2.54x, int sort 3.20x. Run-to-run noise on this machine is 10-20%, so only large differences mean anything.
+
+
+## Parallel `to_csv` (each thread formats one row range): gate passed, kept
+
+Profile that prompted it (throwaway export, int sort of 1M rows, stdout to a file; figures copied from run output, not saved): at 8 threads the process took 136.7 ms, of which the radix permutation 60.1 ms and `to_csv` 44.4 ms, both serial. The earlier buffered `to_csv` rewrite (reverted above) tried to make each cell cheaper and reached only 1.10x; this change parallelises instead, since rows format independently.
+
+Change: `to_csv` splits the rows into ranges (the same `split_rows` and `threads_for` used elsewhere), each thread formats its range with the unchanged per-row code, and the parts are appended in order, so the bytes are identical. With one range it behaves as before.
+
+Gate, fixed before the run (1M rows, stdout written to a file, medians of 9 interleaved runs, two repetitions, both had to pass): int sort at 8 threads at least 1.25x faster; string sort at 8 threads at least 1.05x; int sort at 1 and 16 threads and string and int group-by at 8 threads at most 1.05x slower; outputs identical. Result: **PASS** on both repetitions. Run output (copied from `/tmp/voo-verify/pc_summary.txt`, not saved in the repo):
+
+```
+rep 1 int sort full output, 8T         old   221.8 ms  new   172.7 ms  old/new  1.28x  identical: True  gain 1.25: ok\nrep 1 string sort full output, 8T      old   457.3 ms  new   390.9 ms  old/new  1.17x  identical: True  gain 1.05: ok\nrep 1 int sort, 1 thread               old   295.7 ms  new   299.7 ms  old/new  0.99x  identical: True  cost 1.05: ok\nrep 1 int sort, 16 threads             old   234.7 ms  new   199.3 ms  old/new  1.18x  identical: True  cost 1.05: ok\nrep 1 string group-by (101k out), 8T   old   212.2 ms  new   203.2 ms  old/new  1.04x  identical: True  cost 1.05: ok\nrep 1 int group-by (1000 out), 8T      old    79.1 ms  new    81.2 ms  old/new  0.97x  identical: True  cost 1.05: ok\nrep 1: PASS\nrep 2 int sort full output, 8T         old   229.1 ms  new   172.8 ms  old/new  1.33x  identical: True  gain 1.25: ok\nrep 2 string sort full output, 8T      old   473.2 ms  new   403.5 ms  old/new  1.17x  identical: True  gain 1.05: ok\nrep 2 int sort, 1 thread               old   291.9 ms  new   297.8 ms  old/new  0.98x  identical: True  cost 1.05: ok\nrep 2 int sort, 16 threads             old   245.5 ms  new   188.4 ms  old/new  1.30x  identical: True  cost 1.05: ok\nrep 2 string group-by (101k out), 8T   old   201.1 ms  new   201.4 ms  old/new  1.00x  identical: True  cost 1.05: ok\nrep 2 int group-by (1000 out), 8T      old    79.3 ms  new    79.6 ms  old/new  1.00x  identical: True  cost 1.05: ok\nrep 2: PASS\nGATE parallel to_csv (int sort 8T >= 1.25x, string sort 8T >= 1.05x; int sort 1T/16T, group-bys 8T <= 1.05x slower; identical; both reps): PASS
+```
+
+Test: the existing `csv_out_diff.py` (34 checks per seed) already runs at 1 and 16 threads on 4,000 rows, so the parallel path is exercised; `threads_parity.py` also covers it. Seeded bugs: parts joined in reverse order fails 14 `csv_out_diff` and 6 `threads_parity` checks; each range dropping its last row fails 14 and 6. Also passing in the run: clippy (default and parquet), 20 Rust tests, all other diff suites, FFI and capsule under heap checking, Wasm parity. A full fresh-export verification is recorded in STATUS.md once it finishes.

@@ -1698,13 +1698,36 @@ fn aggregate(t: &Table, keys: &[String], specs: &[AggSpec]) -> Result<Table, Str
     Ok(Table { names, cols: out.iter().map(|c| c.take(&perm)).collect(), valid: out_valid.iter().map(|v| take_valid(v, &perm)).collect() })
 }
 
-pub fn to_csv(t: &Table) -> String {
+fn csv_rows(t: &Table, r: std::ops::Range<usize>) -> String {
     let q = |s: String| if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s };
-    let mut o = t.names.join(",");
-    o.push('\n');
-    for i in 0..t.rows() {
+    let mut o = String::new();
+    for i in r {
         o.push_str(&t.cols.iter().zip(t.valid.iter()).map(|(c, m)| if m.as_ref().is_some_and(|m| !m[i]) { String::new() } else { q(c.fmt(i)) }).collect::<Vec<_>>().join(","));
         o.push('\n');
+    }
+    o
+}
+
+// Rows are formatted independently, so each thread formats one row range and the parts are joined in order.
+pub fn to_csv(t: &Table) -> String {
+    let mut o = t.names.join(",");
+    o.push('\n');
+    let n = t.rows();
+    let ranges = split_rows(n, threads_for(n.saturating_mul(16)));
+    if ranges.len() <= 1 {
+        o.push_str(&csv_rows(t, 0..n));
+        return o;
+    }
+    let parts: Vec<String> = std::thread::scope(|s| {
+        let hs: Vec<_> = ranges.iter().map(|r| {
+            let r = r.clone();
+            s.spawn(move || csv_rows(t, r))
+        }).collect();
+        hs.into_iter().map(|h| h.join().expect("csv formatting thread panicked")).collect()
+    });
+    o.reserve(parts.iter().map(|p| p.len()).sum());
+    for p in parts {
+        o.push_str(&p);
     }
     o
 }
