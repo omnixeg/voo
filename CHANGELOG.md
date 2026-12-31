@@ -5,7 +5,7 @@ All notable changes to Voo are recorded here, newest first. Format: Keep a Chang
 ## [Unreleased] - 2026-12-31
 
 ### Verification
-- Last fully verified commit: `6ffc4df` (fresh `git archive` export: every suite passed; `merge_diff`, `arena_diff`, `select_diff`, `move_diff` and `csv_out_diff` also passed at seeds 1 and 7). Later commits change docs only.
+- Last fully verified commit: `f6c78fc` (fresh `git archive` export: every suite passed; `merge_diff`, `arena_diff`, `select_diff`, `move_diff` and `csv_out_diff` also passed at seeds 1 and 7). Later commits change docs only.
 
 ### Added
 - `voo_front::run_in_memory(source, files)`: runs a program on file contents passed in memory (no disk access, `write` and Parquet refused), as the first step toward a browser build. Exposed in the WIT component as `run-files(source, files)` (10 checks in `wit_memory.py` under wasmtime; no JavaScript wrapper or browser build yet). Disk-path load speed unchanged within noise (the original speed gate missed once at 1.087x; a stricter follow-up gate chosen after that passed at worst 1.041x).
