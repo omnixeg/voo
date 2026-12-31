@@ -22,6 +22,7 @@ All notable changes to Voo are recorded here, newest first. Format: Keep a Chang
 ### Tried and reverted (details and numbers in `docs/PHASE2.md`)
 - Release profile with fat LTO and `codegen-units = 1` (speed gate missed: only 2 of 5 queries 1.05x faster; the binary was 18% smaller, which was not gated), owned gather for sort and top-k, buffered `to_csv`, a custom string hasher (1.8x-1.9x slower than SipHash even in isolation), reserving column size before the chunk merge, a hand-written CSV integer parser prototype (not built).
 - Parallel file read and UTF-8 check: prototype 1.40x faster against a 1.50x bar, not built.
+- Parallel string key coding for group-by: prototype 1.20x faster on 101k keys against a 1.50x bar, not built.
 
 ### Known gaps
 - At 8 threads each, after the parallel sort (c71b2cd, outputs identical): string group-by (101k groups) 3.37x, string sort 2.51x, string contains filter 2.24x, int group-by (1000 groups) 2.54x, int sort 3.20x (voo / DuckDB). See PHASE2.md.

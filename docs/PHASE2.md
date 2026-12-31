@@ -867,3 +867,9 @@ Same script and settings as the 4 and 8 thread table above (`BENCH_T=8 python be
 | int sort | 165.1 / 51.5 | 3.20x |
 
 For comparison, before the parallel sort the 8-thread ratios were: string group-by 4.06x, string sort 3.90x, string contains filter 3.52x, int group-by 2.81x, int sort 3.14x.
+
+## Parallel string key coding for group-by: prototype missed its bar (not built)
+
+Question: can the key-coding stage of `aggregate` (about 86 ms of 127 ms for 101k string keys, see the profile above) use threads while keeping group numbering identical to the serial code? A throwaway prototype outside the repo (1M rows, 8 threads, medians of 9 interleaved runs): each thread builds a local dictionary over its row range in first-appearance order, the local dictionaries are merged serially in thread order (which preserves global first-appearance order), then each thread remaps its own rows in parallel. Bar, fixed before the run: at least 1.50x faster than serial key coding with bit-identical codes.
+
+Result: **bar missed on the case that matters, nothing built.** Codes were identical in all three cases. 101k distinct keys: serial 76.9 ms, parallel 64.3 ms, 1.20x. 1,000 keys: 13.8 ms against 4.9 ms, 2.80x (a small absolute saving). 1M unique keys: 228.1 ms against 232.3 ms, 0.98x. A likely reason is that the serial merge of local dictionaries grows with the number of distinct keys, but that was not tested. Figures were copied from run output, not saved in the repo; the prototype is not kept and covers only one string key column.
