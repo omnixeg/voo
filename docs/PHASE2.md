@@ -1263,3 +1263,17 @@ Limits: still no JavaScript wrapper and no browser build; the component has only
 Test (one run, scratch directory outside the repo, then deleted): Node 24.20.0, `@bytecodealliance/jco` 1.44.0 and `@bytecodealliance/preview2-shim` installed from npm; `jco transpile voo.wasm -o out --name voo` on the 733,577-byte component; the scratch `package.json` needed `"type": "module"` (the first attempt failed with Node treating `voo.js` as CommonJS, a packaging detail). Output: `voo.js` 209,864 bytes, `voo.core.wasm` 718,746 bytes, `voo.d.ts` 2,615 bytes; the generated module exports `query` with `check`, `run` and `runFiles`. `front/tests/jco_node.mjs` (kept in the repo; it needs the transpiled output and the native binary as arguments and is NOT part of the fresh-export script) printed: `runFiles` result equals the native disk run for a grouped query over quoted, multi-line and multibyte data: true; missing file is an error containing `not among the provided files`: true; a diagnostic comes back as an error: true; `check()` on a valid program returns `[]`; `JS CALL OK`.
 
 Limits: Node only, no browser, no timing or size-over-the-wire measurement, no bundler test. The generated code imports WASI cli, clocks, filesystem and io interfaces (shimmed by `preview2-shim`); the browser build of that shim and the COOP/COEP or worker questions were not tested. Calls are synchronous and run on the calling thread. Figures were copied from run output, not saved.
+
+
+## Cost of the web path: the jco component in Node against native, 1M rows (one run)
+
+Setup (scratch directory outside the repo, deleted afterwards): the 733,577-byte component transpiled with `jco` 1.44.0, called from Node 24.20.0 with the 1M-row CSV (about 64 MB) already in memory as a JS string and passed to `runFiles`; native is `voo run` at `VOO_THREADS=1` on the same query, timed from the Node side with `execFileSync`, so it includes process start, reading the file from disk and the huge-page allocator (THP `madvise` here). Medians of 5 interleaved runs after one warm-up. Outputs were compared by SHA-256 prefix and were identical in all four cases.
+
+| Query | wasm in Node (ms) | native, 1 thread (ms) | wasm / native |
+|---|---|---|---|
+| int sort, full output | 278 | 301 | 0.93x |
+| int group-by | 187 | 137 | 1.36x |
+| string group-by | 379 | 321 | 1.18x |
+| string contains filter | 226 | 165 | 1.37x |
+
+Reading and caveats: the Wasm component runs single-threaded and, in this measurement, within about 0.9x-1.4x of native single-thread time. The comparison is not like for like: the wasm side excludes reading the file from disk and process start while the native side includes them, and native has the huge-page allocator while Wasm does not, so the true engine-only gap is probably larger than shown. Node, not a browser: browser timings, memory limits for a 64 MB string plus the table, and worker use were not measured. No DuckDB-WASM comparison was run. Figures were copied from run output, not saved in the repo; the benchmark script was a throwaway and is not kept.
