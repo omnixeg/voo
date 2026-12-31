@@ -118,6 +118,12 @@ for label, fn, c, frag in ERRS:
     r1 = res["1"]
     check(r1[0] == 1 and "panicked" not in r1[2] and frag in r1[2].lower() and res["16"] == r1, f"error: {label}", r1[2].strip()[:90])
 
+# ---- first error in row-group order wins, whatever the thread count ----
+vals = list(range(100_000)); vals[35_000] = -7; vals[65_000] = -5
+pq.write_table(pa.table({"x": pa.array(vals, pa.int64())}), f"{d}/ord.parquet", row_group_size=10_000)
+assert pq.ParquetFile(f"{d}/ord.parquet").num_row_groups == 10
+res = {th: voo(BIN, 'table t(x: u32) from "ord.parquet";\n', "t |> agg(n: count());", th) for th in ("1", "3", "16")}
+check(all(v == res["1"] for v in res.values()) and res["1"][0] == 1 and "-7" in res["1"][2] and "-5" not in res["1"][2], "first error in row-group order wins at 1, 3 and 16 threads", res["1"][2].strip()[:90])
 # ---- default build (no parquet feature) gives a clear error ----
 r = voo(BIN_NOPQ, DP, QS[0])
 check(r[0] == 1 and "--features parquet" in r[2], "build without the feature explains how to enable it", r[2].strip()[:90])

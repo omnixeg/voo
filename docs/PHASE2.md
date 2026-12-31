@@ -394,3 +394,23 @@ Both sort paths without a limit stay within 1.05x. Larger limits gain less (limi
 **Result: gate failed** (global count+sum at 1 thread: 1.04x against the required 1.08x). Outputs were identical in every run. The change was reverted.
 
 **Tests kept.** `tests/global_diff.py` (42 checks per seed) compares ten global-aggregate queries (count, sum, min, max, mean, corr, filters that keep all, some or no rows, an expression aggregate, a string function) on tame and wild data (NaN, infinities, i64 extremes, u32 maximum, nulls) at 1 and 16 threads with the fast path off against on, and checks count, sum, min and max of one column against a plain-Python oracle. After the revert the comparison part compares the same code with itself and proves nothing; the oracle checks stay meaningful. Two seeded bugs in the changed code were caught (last row dropped: 28 failing checks; rows in reverse order: 4). Clippy and the 20 Rust tests were clean after the revert.
+
+
+## Parquet row groups decoded in parallel: tried, rejected (2026-12-31)
+
+**Question.** A throwaway timed copy showed that a 7-column, 2,000,000-row Parquet load spends most of its time decoding column chunks one after another (for one column: 32 ms reading the file, 64 ms decoding, 29 ms appending). The file has 8 row groups, so decoding them on separate threads looked promising. The change decoded row groups in parallel (thread count from `VOO_THREADS` or the machine, as for CSV) and appended the results in row-group order, so the first error reported stays the same as in a sequential read.
+
+**Gate, fixed before the run:** the 7-column `limit(1)` total at least 1.40x faster at default threads, every 1-thread cell at most 1.05x slower, outputs identical. 2,000,000 rows, 7 columns, 8 row groups, snappy, 9 runs per cell, binary order alternating, one laptop with ±10-20% noise:
+
+| Threads | Query | Before (ms) | After (ms) | Before / after |
+|---|---|---|---|---|
+| 1 thread | 7 columns, limit 1 | 346.3 | 446.0 | 0.78x |
+| 1 thread | 7 columns, 7 sums | 397.7 | 467.8 | 0.85x |
+| 1 thread | 1 column, count | 182.3 | 157.2 | 1.16x |
+| default | 7 columns, limit 1 | 350.9 | 295.4 | 1.19x |
+| default | 7 columns, 7 sums | 400.6 | 350.3 | 1.14x |
+| default | 1 column, count | 181.3 | 136.9 | 1.32x |
+
+**Result: gate failed.** At default threads the 7-column `limit(1)` query was 1.19x faster against the required 1.40x. At 1 thread the worst cell was 7 columns, limit 1 at 0.78x, meaning the change made single-threaded reads slower. I did not find out why; one untested guess is that the new code holds every row group's decoded columns before appending them. Outputs were identical in every run. The change was reverted.
+
+**Test kept.** `tests/parquet.py` has one new check (46 without the zstd binary): a 10-row-group file with bad values in two different row groups must report the first one in file order, with the same output at 1, 3 and 16 threads. It passes on the sequential code and is the guard any later parallel version needs. Two seeded bugs in the parallel code were caught by it (a thread dropping its last row group: 10 failing checks; results consumed in reverse order: 10). Run against the old sequential binary it also passes, so it checks behaviour, not parallelism. Clippy and the 20 Rust tests with the `parquet` feature were clean after the revert.
