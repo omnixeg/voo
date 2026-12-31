@@ -356,3 +356,21 @@ Both sort paths without a limit stay within 1.05x. Larger limits gain less (limi
 **Tests.** `tests/parquet.py` takes an optional third argument, a `parquet-zstd` binary: 9 queries on a zstd-compressed 8-row-group file give output byte-identical to the same data as CSV (1 and 16 threads); 54 checks pass in total. Controls: the plain `parquet` build still rejects a zstd file with an error and no panic (original 45 checks pass unchanged), and running the 9 zstd parity checks against the non-zstd binary makes all 9 fail. Clippy is clean with and without the feature.
 
 **Limit.** `parquet-zstd` does not build for `wasm32-wasip1` here: `zstd-sys` needs a C compiler targeting wasm and `clang` is not installed. A wasi-sdk toolchain was not tried. Other codecs (gzip, brotli, lz4) are still rejected.
+
+
+## Radix sort: fewer passes for narrow key ranges, tried and rejected (2026-12-31)
+
+**Question.** A 2,000,000-row `sort(k)` without a limit spends most of its sort stage in `radix_perm` (a throwaway copy with lap timers measured about 142 ms of roughly 220 ms at 1 thread; key building about 20 ms, gathering the columns about 58 ms). The i64 keys span about 31 bits, but their sign straddles zero, so every one of the six 11-bit digits varies and all six passes run. Subtracting the smallest key first is exact and order-preserving and needs only 3 passes for that range.
+
+**Gate, fixed before the run:** sort stage at least 1.25x faster at 1 thread for the 31-bit-range key, total at most 1.05x slower for a full-64-bit-range key, outputs identical. Paired runs (stage = query time minus a load of all columns, 9 runs per cell, binary order alternating), 2,000,000 rows, one laptop with ±10-20% noise:
+
+| Threads | Query | Total (ms) before -> after | After / before | Sort stage (ms) before -> after | Stage ratio |
+|---|---|---|---|---|---|
+| 1 thread | sort k (31-bit range) | 548.1 -> 539.0 | 0.98x | 205.6 -> 196.3 | 1.05x |
+| 1 thread | sort u (full 64-bit range) | 593.1 -> 603.6 | 1.02x | 251.3 -> 255.8 | 0.98x |
+| default | sort k (31-bit range) | 416.0 -> 396.0 | 0.95x | 236.9 -> 211.0 | 1.12x |
+| default | sort u (full 64-bit range) | 432.0 -> 441.8 | 1.02x | 241.1 -> 262.3 | 0.92x |
+
+**Result: gate failed** (31-bit range at 1 thread: 1.05x stage speedup against the required 1.25x). Outputs were identical in every run. The change was reverted. Halving the number of passes did not halve the time, so the passes are not the bottleneck; I did not find out what is, and the measurement does not say.
+
+**Tests kept.** `tests/radix_diff.py` (22 checks per seed) compares `sort` on nine columns (narrow ranges, a range near 2^62, the full u64 top, u32, f64 near 100, a constant column, i64 extremes, ranges straddling zero), ascending and descending, with a plain-Python stable order, plus four tiny inputs. It passed for 2 seeds with the change in place and passes on the reverted code. Two seeded bugs in the changed code were caught (too few passes: 15 failing checks; minimum not subtracted: 5). Clippy and the 20 Rust tests were clean after the revert.
