@@ -949,7 +949,11 @@ fn prune(plan: &Plan, need: Option<HashSet<String>>) -> Plan {
             table: table.clone(),
             path: path.clone(),
             cols: match &need {
-                Some(s) => cols.iter().filter(|c| s.contains(c.split(':').next().unwrap_or(""))).cloned().collect(),
+                Some(s) => {
+                    let kept: Vec<String> = cols.iter().filter(|c| s.contains(c.split(':').next().unwrap_or(""))).cloned().collect();
+                    // Nothing referenced (e.g. a bare count()): keep one column so the row count survives.
+                    if kept.is_empty() { cols.iter().take(1).cloned().collect() } else { kept }
+                }
                 None => cols.clone(),
             },
         },
