@@ -491,3 +491,19 @@ The previous Colab section timed DuckDB on a pre-loaded table. This rerun fixes 
 Outputs matched DuckDB for all four queries.
 
 **Reading.** Voo is faster on the sort query here and level on the group-by (a ratio of 1.00x is inside the 10 to 20% run-to-run noise). It is slower on global corr and on filter plus top 10. The local laptop comparison earlier in this document showed voo behind on sort (1.23x), so the sort result does not carry over between machines. One VM, one session, a shared 2-core instance, DuckDB 1.3.2 here versus 2.0.1 locally, and the DuckDB time still includes its own query planning and process-internal overhead that voo's whole-process time does not separate out, so this does not establish a general speed advantage in either direction.
+
+
+## Is the Colab sort result a DuckDB-version effect? (2026-12-31)
+
+The Colab VM ran DuckDB 1.3.2 while the laptop comparison used 2.0.1, so the opposite sort results (voo faster on Colab, slower locally) could have come from the version. This check ran the same like-for-like script (DuckDB reads the CSV in every timed query, `set threads=1`, voo at 1 thread, outputs compared) on the laptop (13th Gen Intel(R) Core(TM) i9-13900HX, 24 cores) with each DuckDB version in its own venv: DuckDB 1.3.2 on Python 3.13.7 and DuckDB 2.0.1 on Python 3.14.3 (the Python versions differ too, which was not controlled). The same voo binary as on Colab was used. 1,000,000 rows, median of 7 runs, one run per version.
+
+| Query | DuckDB 1.3.2: voo ms / DuckDB ms / ratio | DuckDB 2.0.1: voo ms / DuckDB ms / ratio |
+|---|---|---|
+| group-by 1000 groups | 173.4 / 125.2 / 1.39x | 170.2 / 100.5 / 1.69x |
+| global corr | 185.7 / 128.9 / 1.44x | 186.3 / 113.7 / 1.64x |
+| sort k, sum | 232.4 / 191.4 / 1.21x | 236.5 / 213.4 / 1.11x |
+| filter + top 10 | 165.1 / 123.6 / 1.34x | 168.6 / 104.4 / 1.62x |
+
+Outputs matched DuckDB in all eight runs.
+
+**Reading.** On the laptop voo is slower than DuckDB on sort with both versions (1.21x and 1.11x), while on the Colab VM it was faster (0.82x there). The sort gap is the smallest of the four queries locally and sits close to the 10 to 20% run-to-run noise, but it never fell below 1.00x locally. So the DuckDB version does not explain the difference between the two machines; the machine does. A 24-core laptop and a shared 2-core Xeon differ in cache, clock speed and memory bandwidth, and this check does not say which of those matters. The other three queries are 1.3x to 1.7x slower than DuckDB on the laptop with either version, and ratios are higher with 2.0.1 than with 1.3.2 on three of the four queries, where DuckDB 2.0.1 was faster. Single runs per cell; no general speed advantage over DuckDB is established.
