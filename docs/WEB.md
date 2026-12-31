@@ -34,7 +34,7 @@ Diagnostics carry a code, a span, notes with the available columns, and an optio
 
 1. A `run`-style entry point that takes CSV bytes and returns CSV or an Arrow IPC stream, so a browser or Worker needs no file system. Gate idea: a differential test against the native binary on the same inputs.
 2. A JavaScript wrapper over the component or a wasm32-unknown-unknown build, run in a headless browser in CI. Gate idea: results identical to native for the existing example queries; report payload size and load time as measurements, not claims.
-3. A small agent-facing description of the language and `check --json` (a tool schema file or MCP wrapper). Gate idea: an LLM-written query set run through `check` to measure how often the first attempt validates, reported as measured. A first measurement exists (one small model, README only, 24 attempts: 19 valid, 18 matched a pandas oracle; see PHASE2.md); a repair loop that feeds `check --json` back or applies `check --fix` was not measured.
+3. A small agent-facing description of the language and `check --json` (a tool schema file or MCP wrapper). Gate idea: an LLM-written query set run through `check` to measure how often the first attempt validates, reported as measured. A first measurement exists (one small model, README only, 24 attempts: 19 valid, 18 matched a pandas oracle; see PHASE2.md); a repair loop was measured on 36 attempts: valid answers rose from 23 as written to 28 after `check --fix` and 35 after one retry with the checker message, correct ones from 22 to 26 to 32 (see PHASE2.md).
 4. Server mode (HTTP, one endpoint) only if a user needs it.
 
 ## About the delegated research
