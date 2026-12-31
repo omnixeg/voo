@@ -5,3 +5,6 @@ results_v1
 *.log
 results_v2
 results_v3
+*.done
+baseline_*.csv
+wasm_*.csv

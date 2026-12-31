@@ -1,9 +1,0 @@
-impl,kernel,n,param,best_ms,checksum
-wasm32-std-sort_unstable,sort_random_u64,10000000,-,247.60,9221422340836298000
-wasm32-voo-radix,sort_random_u64,10000000,-,210.11,9221422340836298000
-wasm32-voo-hashagg,groupby_sum,10000000,100,14.33,4999240.6414
-wasm32-voo-hashagg,groupby_sum,10000000,1000000,208.66,5999086.6414
-wasm32-voo-welford,corr_f64,10000000,shift=0e0,52.70,0.707096225171
-#check shift=0e0 var=8.336539e-2 ref_var=8.336539e-2 corr=0.707096225171 ref_corr=0.707096225171
-wasm32-voo-welford,corr_f64,10000000,shift=1e9,50.41,0.707096232096
-#check shift=1e9 var=8.336539e-2 ref_var=8.336539e-2 corr=0.707096232096 ref_corr=0.707096225260
