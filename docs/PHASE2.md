@@ -1267,7 +1267,7 @@ Limits: Node only, no browser, no timing or size-over-the-wire measurement, no b
 
 ## Cost of the web path: the jco component in Node against native, 1M rows (one run)
 
-Setup (scratch directory outside the repo, deleted afterwards): the 733,577-byte component transpiled with `jco` 1.44.0, called from Node 24.20.0 with the 1M-row CSV (about 64 MB) already in memory as a JS string and passed to `runFiles`; native is `voo run` at `VOO_THREADS=1` on the same query, timed from the Node side with `execFileSync`, so it includes process start, reading the file from disk and the huge-page allocator (THP `madvise` here). Medians of 5 interleaved runs after one warm-up. Outputs were compared by SHA-256 prefix and were identical in all four cases.
+Setup (scratch directory outside the repo, deleted afterwards): the 733,577-byte component transpiled with `jco` 1.44.0, called from Node 24.20.0 with the 1M-row CSV (44,530,709 bytes, about 44.5 MB; earlier text said about 64 MB, which was wrong: that figure belongs to a 4-column file in the load profile) already in memory as a JS string and passed to `runFiles`; native is `voo run` at `VOO_THREADS=1` on the same query, timed from the Node side with `execFileSync`, so it includes process start, reading the file from disk and the huge-page allocator (THP `madvise` here). Medians of 5 interleaved runs after one warm-up. Outputs were compared by SHA-256 prefix and were identical in all four cases.
 
 | Query | wasm in Node (ms) | native, 1 thread (ms) | wasm / native |
 |---|---|---|---|
@@ -1276,7 +1276,7 @@ Setup (scratch directory outside the repo, deleted afterwards): the 733,577-byte
 | string group-by | 379 | 321 | 1.18x |
 | string contains filter | 226 | 165 | 1.37x |
 
-Reading and caveats: the Wasm component runs single-threaded and, in this measurement, within about 0.9x-1.4x of native single-thread time. The comparison is not like for like: the wasm side excludes reading the file from disk and process start while the native side includes them, and native has the huge-page allocator while Wasm does not, so the true engine-only gap is probably larger than shown. Node, not a browser: browser timings, memory limits for a 64 MB string plus the table, and worker use were not measured. No DuckDB-WASM comparison was run. Figures were copied from run output, not saved in the repo; the benchmark script was a throwaway and is not kept.
+Reading and caveats: the Wasm component runs single-threaded and, in this measurement, within about 0.9x-1.4x of native single-thread time. The comparison is not like for like: the wasm side excludes reading the file from disk and process start while the native side includes them, and native has the huge-page allocator while Wasm does not, so the true engine-only gap is probably larger than shown. Node, not a browser: browser timings, memory limits for a 44.5 MB string plus the table, and worker use were not measured. No DuckDB-WASM comparison was run. Figures were copied from run output, not saved in the repo; the benchmark script was a throwaway and is not kept.
 
 
 ## The component called from a browser (headless Chrome): works, tiny input
@@ -1284,3 +1284,19 @@ Reading and caveats: the Wasm component runs single-threaded and, in this measur
 `front/tests/browser_chrome.sh <component.wasm> <voo binary>` (kept in the repo; NOT part of the fresh-export script; it installs `@bytecodealliance/jco` and `preview2-shim` from npm into a scratch directory) transpiles the component with `jco`, serves it over a local HTTP server with an import map that points the five WASI shim imports (`cli`, `clocks`, `filesystem`, `io`, `random`) at the shim's `dist/browser/*.js` files (shim 0.32.4; my first two attempts used wrong paths and failed with an unresolved-import error), and loads the page in headless Chrome (`--headless=new`). The page calls `runFiles` on a 5-row CSV with quoted, multi-line and multibyte fields and compares the result with the native binary's output embedded in the page; it also checks that a missing file raises the expected error. Result, one run on this machine, repeated once by running the saved script from the repo: `equals_native=true missing_file_error=true`.
 
 Limits: one browser (headless Chrome, version not recorded), a 5-row input, no timing (the page ran under a virtual time budget, so its `ms` reading is meaningless and is not cited), no large-file test, no memory-limit test, no Firefox or Safari, no worker, no bundler, no npm package. The page was not cross-origin isolated, which is fine because the component uses no threads. The browser-facing setup needs an import map for the WASI shims; that would have to be part of any packaging.
+
+
+## The component in headless Chrome on 1M rows (one run)
+
+Setup (scratch directory outside the repo, deleted afterwards; the script is a throwaway and is not kept): Chrome 158.0.8127.88 headless, driven by `puppeteer-core`; the component transpiled with `jco` 1.44.0 and served locally with an import map for the WASI shims; the page fetched the 44,530,709-byte CSV as text and called `runFiles` three times per query after one warm-up (median reported); results were hashed in the page with SHA-256 and compared with the native binary's output. The `crossOriginIsolated` flag was false and no threads are used.
+
+| Query | Chrome (ms) | Node (ms, earlier section) | native 1 thread (ms, earlier section) | Chrome / native | output equals native |
+|---|---|---|---|---|---|
+| int sort, full output | 318 | 278 | 301 | 1.06x | yes |
+| int group-by | 174 | 187 | 137 | 1.27x | yes |
+| string group-by | 395 | 379 | 321 | 1.23x | yes |
+| string contains filter | 228 | 226 | 165 | 1.38x | yes |
+
+Also measured: fetching the CSV as text from localhost took 678 ms, and the JS heap was 107 MB afterwards (this excludes the Wasm linear memory, which was not measured).
+
+Caveats: one run, one browser; the native and Node columns come from the earlier session, not the same run, and native includes process start and file reading while the browser side excludes them, while native also has the huge-page allocator, so the gap is probably larger than shown. Headless Chrome with a local server is not a user's browser: no network, no memory pressure, no other tabs. No Firefox or Safari, no larger-than-this input, no Wasm memory-limit test, no DuckDB-WASM comparison. Figures were copied from run output, not saved in the repo.
