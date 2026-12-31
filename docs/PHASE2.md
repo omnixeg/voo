@@ -762,3 +762,18 @@ Method: a throwaway export of HEAD outside the repo with step timers on stderr (
 | whole process | 150.1 ms | 88.4 ms |
 
 Reading: the parse itself scales (111.1 to 24.3 ms, 4.6x). At 8 threads about 64 ms of the 88 ms is serial: file read and UTF-8 check 29.1, merge 23.2, range split 5.9, startup and output 5.9. The merge step costs 23.2 ms only when there are several chunks, which is consistent with copying each chunk's vectors onto the first and growing it, but that cause was not tested. Figures were copied from run output, not saved in the repo. Candidate next experiment, not yet tried: reserve the final column size before merging, or let each chunk write into a preallocated range, with a gate set beforehand.
+
+
+## Reserve the final size before merging CSV chunks: gate missed, reverted
+
+Hypothesis from the load profile above: the 23.2 ms chunk merge at 8 threads comes from the first chunk's vectors growing by reallocation while the others are appended. The experiment reserved each column's final size once before appending (output cannot change).
+
+Gate, fixed before the run (1M rows, medians of 9 interleaved runs, two repetitions, both had to pass): load of `k,g` at 8 threads at least 1.10x faster; load at 1 and 16 threads, a string-only load at 8 threads and an int group-by at 8 threads at most 1.05x slower; outputs identical. Result: **FAIL** on both repetitions (load at 8 threads 0.99x and 0.99x). Run output (copied from `/tmp/voo-verify/ld_summary.txt`, not saved in the repo):
+
+```
+rep 1 load k,g, 8 threads        old    94.2 ms  new    94.7 ms  old/new  0.99x  identical: True  gain 1.1: MISS\nrep 1 load k,g, 1 thread         old   157.7 ms  new   155.2 ms  old/new  1.02x  identical: True  cost 1.05: ok\nrep 1 load k,g, 16 threads       old    93.6 ms  new    95.8 ms  old/new  0.98x  identical: True  cost 1.05: ok\nrep 1 load s, 8 threads          old   133.0 ms  new   130.9 ms  old/new  1.02x  identical: True  cost 1.05: ok\nrep 1 int group-by, 8 threads    old   110.6 ms  new   111.5 ms  old/new  0.99x  identical: True  cost 1.05: ok\nrep 1: FAIL\nrep 2 load k,g, 8 threads        old    92.5 ms  new    93.7 ms  old/new  0.99x  identical: True  gain 1.1: MISS\nrep 2 load k,g, 1 thread         old   155.6 ms  new   154.6 ms  old/new  1.01x  identical: True  cost 1.05: ok\nrep 2 load k,g, 16 threads       old    93.7 ms  new    93.5 ms  old/new  1.00x  identical: True  cost 1.05: ok\nrep 2 load s, 8 threads          old   133.8 ms  new   134.6 ms  old/new  0.99x  identical: True  cost 1.05: ok\nrep 2 int group-by, 8 threads    old   113.2 ms  new   108.8 ms  old/new  1.04x  identical: True  cost 1.05: ok\nrep 2: FAIL\nGATE chunk merge reserve (load k,g at 8 threads >= 1.10x; other cases <= 1.05x slower; identical; both reps): FAIL
+```
+
+The code change was reverted. The hypothesis is falsified: reserving removes reallocation and the time did not move, so the merge cost is something else (untested candidates: first-touch page faults on the destination, the memory copy itself, or dropping the chunk vectors).
+
+Test coverage finding from the seeded bugs run against the experimental code: merging chunks in reverse order was caught by `threads_parity` (3 failures), `arena_diff` (10) and `nulls` (11). Not shifting the null positions of later chunks was caught only by `nulls.py` (32 failures); `threads_parity` and `arena_diff` reported 0 failures for it. Multi-chunk null handling therefore depends on `nulls.py` alone.
