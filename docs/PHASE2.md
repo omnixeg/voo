@@ -746,3 +746,19 @@ voo alone, 1M rows, `VOO_THREADS` = 1, 2, 4, 8, 16, medians of 5 interleaved run
 | string group-by | 360.4 | 313.7 | 296.0 | 289.0 | 308.6 | 1.25x |
 
 Reading: nothing gains more than 1.72x from 8 threads, and every query stops improving at about 4 threads. Even the parallel CSV load plateaus at about 88 ms (two integer columns), so a fixed serial part of roughly 85 ms limits all queries; string sort and string group-by are almost entirely serial. Not measured: which serial steps make up that part (candidates: reading and UTF-8 validating the file, merging chunk results, process startup, writing the output). Figures were copied from run output (`/tmp/voo-verify/scale_summary.txt`), not saved in the repo. The 1-thread rows here differ from other tables because this query set and its select/limit wrappers differ.
+
+## Profile of the CSV load at 1 and 8 threads (`select(k, g) |> limit(1)`, 1M rows, 63.8 MB file, at cb1f3e5)
+
+Method: a throwaway export of HEAD outside the repo with step timers on stderr (the repo code has no timers); medians of 9 runs after one warm-up.
+
+| Step | 1 thread | 8 threads |
+|---|---|---|
+| file read + UTF-8 check | 27.3 ms | 29.1 ms |
+| find header + split into ranges | 5.7 ms | 5.9 ms |
+| parallel parse | 111.1 ms | 24.3 ms |
+| merge chunks | 0.1 ms | 23.2 ms |
+| validity masks, finish columns | 0.0 ms | 0.1 ms |
+| outside load (startup, drop of file text, limit, output) | 6.0 ms | 5.9 ms |
+| whole process | 150.1 ms | 88.4 ms |
+
+Reading: the parse itself scales (111.1 to 24.3 ms, 4.6x). At 8 threads about 64 ms of the 88 ms is serial: file read and UTF-8 check 29.1, merge 23.2, range split 5.9, startup and output 5.9. The merge step costs 23.2 ms only when there are several chunks, which is consistent with copying each chunk's vectors onto the first and growing it, but that cause was not tested. Figures were copied from run output, not saved in the repo. Candidate next experiment, not yet tried: reserve the final column size before merging, or let each chunk write into a preallocated range, with a gate set beforehand.
