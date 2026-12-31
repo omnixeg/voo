@@ -2,6 +2,7 @@ import csv, io, os, shutil, subprocess, sys, tempfile
 import numpy as np, pandas as pd, pyarrow as pa, pyarrow.parquet as pq, duckdb
 BIN, BIN_NOPQ = sys.argv[1], sys.argv[2]
 BIN_Z = sys.argv[3] if len(sys.argv) > 3 else None
+BIN_C = sys.argv[4] if len(sys.argv) > 4 else None
 d = tempfile.mkdtemp(prefix="voo-pqt-", dir=os.path.expanduser("~/.cache"))
 bad = 0
 def check(ok, label, extra=""):
@@ -118,6 +119,16 @@ for label, fn, c, frag in ERRS:
     r1 = res["1"]
     check(r1[0] == 1 and "panicked" not in r1[2] and frag in r1[2].lower() and res["16"] == r1, f"error: {label}", r1[2].strip()[:90])
 
+# ---- gzip, lz4 and brotli (feature parquet-codecs) ----
+for c in ("gzip", "lz4", "brotli"):
+    pq.write_table(tbl, f"{d}/p_{c}.parquet", row_group_size=40_000, compression=c)
+    r = voo(BIN, f'table t({COLS}) from "p_{c}.parquet";\n', QS[0])
+    check(r[0] != 0 and "panicked" not in r[2], f"{c} file is rejected without a panic (build without parquet-codecs)", r[2].strip()[:80])
+    if BIN_C:
+        for k, q in enumerate(QS):
+            ref = voo(BIN, DC, q)
+            got = voo(BIN_C, f'table t({COLS}) from "p_{c}.parquet";\n', q, "16" if k % 2 else "1")
+            check(ref[0] == 0 and got == ref, f"{c} parquet matches csv, q{k} (build with parquet-codecs)", (got[2] or "")[:80])
 # ---- first error in row-group order wins, whatever the thread count ----
 vals = list(range(100_000)); vals[35_000] = -7; vals[65_000] = -5
 pq.write_table(pa.table({"x": pa.array(vals, pa.int64())}), f"{d}/ord.parquet", row_group_size=10_000)

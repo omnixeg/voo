@@ -15,6 +15,7 @@ path = "src/main.rs"
 [features]
 parquet = ["dep:parquet", "dep:bytes"]
 parquet-zstd = ["parquet", "parquet/zstd"]
+parquet-codecs = ["parquet", "parquet/flate2-rust_backend", "parquet/lz4", "parquet/brotli"]
 
 [dependencies]
 parquet = { version = "60.3.0", default-features = false, features = ["snap"], optional = true }
