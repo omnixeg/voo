@@ -337,7 +337,8 @@ fn stage(input: Val, name: &str, name_span: Span, args: &[Arg], call: Span, diag
             Val::Table { plan: Plan::Filter { input: Box::new(plan), pred: args[0].value.show(), expr: args[0].value.clone() }, schema }
         }
         "sort" => {
-            let mut ks: Vec<(String, bool)> = vec![];
+            // A key written `desc(col)` or `asc(col)` has its own direction; the others follow the `desc:` option.
+            let mut ks: Vec<(String, Option<bool>)> = vec![];
             let mut desc = false;
             let mut ok = true;
             for a in args {
@@ -353,9 +354,23 @@ fn stage(input: Val, name: &str, name_span: Span, args: &[Arg], call: Span, diag
                         diags.push(Diag::new("E0205", format!("unknown option `{}` for `sort`", o), a.name_span.unwrap_or(a.value.span)));
                         ok = false;
                     }
-                    None => match col_arg(a, &schema, diags) {
-                        Some((n, _)) => ks.push((n, false)),
-                        None => ok = false,
+                    None => match &a.value.kind {
+                        ExprKind::Call { name: cname, args: dargs, .. } if matches!(cname.as_str(), "desc" | "asc") => {
+                            let d = cname == "desc";
+                            if dargs.len() != 1 {
+                                arity(cname, "one column", dargs, a.value.span, diags);
+                                ok = false;
+                            } else {
+                                match col_arg(&dargs[0], &schema, diags) {
+                                    Some((n, _)) => ks.push((n, Some(d))),
+                                    None => ok = false,
+                                }
+                            }
+                        }
+                        _ => match col_arg(a, &schema, diags) {
+                            Some((n, _)) => ks.push((n, None)),
+                            None => ok = false,
+                        },
                     },
                 }
             }
@@ -366,9 +381,7 @@ fn stage(input: Val, name: &str, name_span: Span, args: &[Arg], call: Span, diag
             if !ok {
                 return Val::Table { plan, schema };
             }
-            for k in ks.iter_mut() {
-                k.1 = desc;
-            }
+            let ks: Vec<(String, bool)> = ks.into_iter().map(|(n, d)| (n, d.unwrap_or(desc))).collect();
             Val::Table { plan: Plan::Sort { input: Box::new(plan), keys: ks }, schema }
         }
         "limit" => {

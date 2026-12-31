@@ -55,5 +55,4 @@ All of these except `VOO_LAZY_VALIDATE` and `VOO_PQ_SKIP` change speed only, nev
 - Every statement ends with `;`, including the last one.
 - Equality is `==` (a single `=` is an error): `t |> filter(region == "north");`
 - Aggregates need a name: `t |> agg(r: corr(qty, price));` and `t |> group(region) |> agg(total: sum(qty));`
-- One `sort` takes all keys, then the option `desc: true`, which applies to every key: `t |> sort(region, price, desc: true);` sorts both keys descending. There is no `asc` keyword, and a second `sort` re-sorts everything by its own keys instead of adding a key.
-- Mixed directions (one key ascending, another descending) cannot be expressed yet.
+- One `sort` takes all keys. The option `desc: true` applies to every key that is not wrapped: `t |> sort(region, price, desc: true);` sorts both keys descending. For mixed directions wrap a key: `t |> sort(region, desc(price));` is region ascending, price descending (`asc(col)` also exists). There is no `region asc` syntax, and a second `sort` re-sorts everything by its own keys instead of adding a key.
