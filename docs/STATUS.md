@@ -35,7 +35,7 @@ A one-page version with recommended defaults is in `docs/DECISIONS.md`.
 3. Whether to push the branch to `omnixeg/voo`.
 4. Whether pushdown may skip validating values in rejected rows (PHASE2.md, predicate pushdown section).
 5. Next build item. Parquet (feature `parquet`, `parquet-zstd`), string functions, top-k, quoted newlines, the WIT component and the manylinux wheel now exist; open: a macOS or Windows wheel, parallel grouping, Parquet row-group skipping.
-6. The Colab CLI is installed but not signed in; `! colab sessions` prints a sign-in URL that only you can approve.
+6. The Colab CLI is installed but not signed in. Typing `! colab sessions` does not work: it prints a URL and then aborts at the code prompt, because `!` cannot answer it. The working route is a background `colab sessions` fed from a named pipe, so the prompt stays open while you open the printed URL, approve, and paste the code to whoever runs it; the other route is `colab --auth=adc` after `gcloud auth application-default login` with the four scopes the CLI prints (`gcloud` is not installed here). Either way the approval can only come from you. The CLI also warned that the OS keyring is locked, so the token may not be saved.
 
 ## Commits on this branch
 Run `git log --oneline main..HEAD` for the current list. It is not copied here because each commit that updated this file would make the copy stale.
