@@ -355,7 +355,7 @@ Both sort paths without a limit stay within 1.05x. Larger limits gain less (limi
 
 **Tests.** `tests/parquet.py` takes an optional third argument, a `parquet-zstd` binary: 9 queries on a zstd-compressed 8-row-group file give output byte-identical to the same data as CSV (1 and 16 threads); 54 checks pass in total. Controls: the plain `parquet` build still rejects a zstd file with an error and no panic (original 45 checks pass unchanged), and running the 9 zstd parity checks against the non-zstd binary makes all 9 fail. Clippy is clean with and without the feature.
 
-**Limit.** `parquet-zstd` does not build for `wasm32-wasip1` here: `zstd-sys` needs a C compiler targeting wasm and `clang` is not installed. A wasi-sdk toolchain was not tried. Other codecs (gzip, brotli, lz4) are still rejected.
+**Limit.** Other codecs (gzip, brotli, lz4) are still rejected. A plain `cargo build --target wasm32-wasip1 --features parquet-zstd` fails here because `zstd-sys` needs a C compiler targeting wasm and `clang` is not installed; the Wasm build is covered in the next section.
 
 
 ## Radix sort: fewer passes for narrow key ranges, tried and rejected (2026-12-31)
@@ -414,3 +414,12 @@ Both sort paths without a limit stay within 1.05x. Larger limits gain less (limi
 **Result: gate failed.** At default threads the 7-column `limit(1)` query was 1.19x faster against the required 1.40x. At 1 thread the worst cell was 7 columns, limit 1 at 0.78x, meaning the change made single-threaded reads slower. I did not find out why; one untested guess is that the new code holds every row group's decoded columns before appending them. Outputs were identical in every run. The change was reverted.
 
 **Test kept.** `tests/parquet.py` has one new check (46 without the zstd binary): a 10-row-group file with bad values in two different row groups must report the first one in file order, with the same output at 1, 3 and 16 threads. It passes on the sequential code and is the guard any later parallel version needs. Two seeded bugs in the parallel code were caught by it (a thread dropping its last row group: 10 failing checks; results consumed in reverse order: 10). Run against the old sequential binary it also passes, so it checks behaviour, not parallelism. Clippy and the 20 Rust tests with the `parquet` feature were clean after the revert.
+
+
+## zstd Parquet in a Wasm build (2026-12-31)
+
+`front/build_wasm_zstd.sh` builds `voo.wasm` for `wasm32-wasip1` with `--features parquet-zstd`. The C library `zstd-sys` needs a C compiler that targets wasm, and no `clang` is installed here, so the script installs the `ziglang` pip package (a bundled `zig cc`) into a venv and passes small wrapper scripts as `CC_wasm32_wasip1` and `AR_wasm32_wasip1`. It needs `cargo`, `uv` and the `wasm32-wasip1` Rust target; the first run downloads the package. The build took 14 s here. Size: 2,096,871 bytes with zstd, 1,605,963 without (the plain `parquet` Wasm build needs no C compiler).
+
+**Tests.** `tests/wasm_zstd.py` (15 checks, run through `wasmtime`): six queries on a zstd-compressed 9-row-group file give output byte-identical to the native `parquet-zstd` build; the Wasm zstd build also reads a snappy copy of the same data identically; a group-by matches DuckDB; and as controls the Wasm build without zstd rejects the zstd file without a panic and still reads the snappy file. Running the zstd checks against the build without zstd makes 7 checks fail (6 parity checks and the DuckDB comparison).
+
+**Limits.** One host (wasmtime 52.0.1), one `zig` version, one machine; the script was not tried on macOS; it was not built as a wasip2 component or inside the `wasm-component` crate; no Wasm performance measurement was made for zstd.
