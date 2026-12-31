@@ -122,6 +122,18 @@ The original leak check (8 runs, RSS growth after warmup under 40 MB) failed int
 A first replacement (run 10 vs run 30, 100 MB limit) was wrong: it compared points still on the climb and read 68 to 84 MB, too close to its limit. `front/tests/arrow_ffi.py` now runs 70 exports of a 1e6-row result and compares run 40 with run 70 against a 60 MB limit. Unmutated growth over 3 runs was -7, -11 and -5 MB. With `free_array` made to skip the release call (a seeded leak) growth was 452 MB and the check failed. Both runs of the whole file under glibc heap checking (`MALLOC_CHECK_=3`, `MALLOC_PERTURB_=165`) passed 13 of 13.
 Limits: this is a behavioural check on one machine and one data shape, and valgrind is not installed, so it does not prove the absence of leaks.
 
+## Speed re-run after nulls and is_null (1e6 rows, 2026-12-31)
+Same method as the earlier re-run: whole process for voo (start, CSV read, query, CSV text written to a file) vs an in-process DuckDB 2.0.1 call that reads the same CSV and returns an Arrow table; min of 7 runs, unpinned, laptop with a browser open (load average about 1.5), one data set. "New" is commit 04b0a18, "old" is 5673687 (before nulls).
+
+| Case | new 1 thread ms | old 1 thread ms | new default ms | old default ms | DuckDB 1 thread ms | DuckDB all threads ms | new 1t / DuckDB 1t | new default / DuckDB all | new / old (1 thread) |
+|---|---|---|---|---|---|---|---|---|---|
+| sort u64 (full output) | 289 | 289 | 238 | 227 | 235 | 140 | 1.23x | 1.70x | 1.00x |
+| group 1000 keys, 3 aggs | 172 | 170 | 94 | 92 | 182 | 106 | 0.95x | 0.89x | 1.01x |
+| global corr | 187 | 186 | 109 | 108 | 166 | 105 | 1.13x | 1.04x | 1.01x |
+| filter + top10 | 356 | 347 | 197 | 192 | 204 | 111 | 1.75x | 1.77x | 1.03x |
+
+Reading: nulls cost nothing measurable (new / old between 1.00x and 1.02x, within the roughly 10% run-to-run noise). At one thread each voo takes 0.94x of DuckDB's time on the group-by (faster), 1.12x on global corr, 1.23x on the sort and 1.74x on filter + top10. At default thread counts it takes 0.88x on the group-by, 1.04x on global corr, 1.71x on the sort and 1.77x on filter + top10. These differ from the earlier re-run (for example sort 1.01x at one thread then, 1.23x now), so the ratios carry noise of 10 to 20% and no ranking within about 1.2x is reliable. voo's time includes writing CSV text, which DuckDB's does not. No general speed advantage over DuckDB is established. The earlier speed tables in this file are superseded by this one.
+
 ## Not done (so Phase 2 is NOT complete)
 - Packaging: a Linux x86_64 wheel exists (see above); no manylinux build, no macOS or Windows, not published, tested on Python 3.14 only.
 - Distribution timings cover sort and group-by on 7 distributions at 1e6 rows, one run configuration; no timings for other kernels or sizes.
