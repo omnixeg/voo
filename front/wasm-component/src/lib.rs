@@ -1,6 +1,6 @@
 wit_bindgen::generate!({ world: "engine", path: "wit" });
 
-use exports::voo::engine::query::{Diagnostic, Guest};
+use exports::voo::engine::query::{Diagnostic, File, Guest};
 
 struct Engine;
 
@@ -11,6 +11,11 @@ impl Guest for Engine {
             .iter()
             .map(|d| Diagnostic { code: d.code.to_string(), message: d.message.clone(), start: d.span.start as u32, end: d.span.end as u32 })
             .collect()
+    }
+
+    fn run_files(source: String, files: Vec<File>) -> Result<String, String> {
+        let map: std::collections::HashMap<String, String> = files.into_iter().map(|f| (f.path, f.text)).collect();
+        voo_front::run_in_memory(&source, &map)
     }
 
     fn run(source: String, base_dir: String) -> Result<String, String> {

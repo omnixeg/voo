@@ -1247,3 +1247,12 @@ FOLLOW-UP GATE (1-thread loads, new/old <= 1.05 in all 3 reps; identical): PASS
 ```
 
 Decision: kept. The follow-up gate was chosen after the miss, so the original pre-set gate was not met; the evidence for keeping is the follow-up. Also passing in the run: clippy (default and parquet), all Rust tests, the load-related suites, FFI under heap checking and Wasm parity. A full fresh-export verification is recorded in STATUS.md once it finishes.
+
+
+## `run-files` in the WIT component: kept
+
+The component interface `voo:engine/query@0.1.0` gains `run-files(source, files: list<file>) -> result<string, string>` (a `file` is `{path, text}`), backed by `voo_front::run_in_memory`: the file system is never read or written, a file not listed is an error, and `write` and Parquet input are refused. `check` and `run` are unchanged. The component is 733,577 bytes and validates with `wasm-tools`.
+
+Checks (correctness only, no speed gate: it is an interface change): `front/tests/wit_memory.py`, 10 checks under wasmtime: the component's result equals the native disk run for 6 queries (quoted fields, embedded newlines, multibyte text, nulls, group, sort, two tables), a file that is mounted in the sandbox but not provided is an error, `write` is refused and creates nothing, diagnostics come back as an error string, an empty file list gives an error. The existing `wit_component.py` (75 checks) still passes. Seeded bug: dropping the first provided file fails 5 of the 10 checks. The new test needs the built component and the native binary and is part of the fresh-export script.
+
+Limits: still no JavaScript wrapper and no browser build; the component has only been run under wasmtime. Whether `jco` can transpile it for browsers was not tested (`jco` is not installed here).

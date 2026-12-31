@@ -24,7 +24,7 @@ Diagnostics carry a code, a span, notes with the available columns, and an optio
 ## What does not exist
 
 - No browser build or JavaScript/npm package. The `wasm32-unknown-unknown` target is installed on this machine but nothing has been built for it.
-- The WIT `run` takes a `base-dir` and reads files. The Rust API now has `voo_front::run_in_memory(source, files)`, which runs on file contents passed in memory with no disk access (see PHASE2.md), but it is not yet exposed in the WIT component or any Wasm/JS wrapper, so a browser still cannot call it.
+- The WIT `run` takes a `base-dir` and reads files. The Rust API now has `voo_front::run_in_memory(source, files)`, which runs on file contents passed in memory with no disk access (see PHASE2.md), and the WIT component now exports it as `run-files(source, files)`. It has only been run under wasmtime; there is no JavaScript wrapper or browser build, and `jco` transpilation was not tested.
 - The Wasm build reads the whole file with the serial path (the parallel read is Unix-only) and uses no threads.
 - No server mode, no MCP server, no tool definitions for LLMs, no language server, no playground.
 - No macOS or Windows binaries or wheels.

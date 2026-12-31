@@ -8,11 +8,21 @@ interface query {
         end: u32,
     }
 
+    record file {
+        /// The path exactly as the program writes it in `from "..."`.
+        path: string,
+        text: string,
+    }
+
     /// Parse and type-check a program; an empty list means it is valid.
     check: func(source: string) -> list<diagnostic>;
 
     /// Run every query in a program against files under base-dir. Returns the result tables as CSV text.
     run: func(source: string, base-dir: string) -> result<string, string>;
+
+    /// Run every query in a program on file contents passed in memory; the file system is never read or written, a file that is
+    /// not listed is an error, and `write` and Parquet input are refused. Returns the result tables as CSV text.
+    run-files: func(source: string, files: list<file>) -> result<string, string>;
 }
 
 world engine {
