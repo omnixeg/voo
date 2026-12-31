@@ -58,14 +58,14 @@ At commit ac6007f (fresh export, all passing): 20 Rust tests with clippy clean; 
 Limits: this is a WASI command run with a preopened directory, not a Wasm component with a WIT interface. Single-threaded, no SIMD build tested, one runtime (wasmtime), one machine.
 
 ## Parallel CSV loading (native only)
-`load()` in `front/src/exec.rs` splits the file body at newline boundaries into up to 16 chunks (files of at least 1 MiB), parses each chunk into its own typed builders on a scoped thread, and concatenates them. `VOO_THREADS` overrides the count. Wasm builds stay single-threaded.
+`load()` in `front/src/exec.rs` splits the file body at record boundaries (newlines outside quoted fields) into up to 16 chunks (files of at least 1 MiB), parses each chunk into its own typed builders on a scoped thread, and concatenates them. `VOO_THREADS` overrides the count. Wasm builds stay single-threaded.
 - Parity: `front/tests/threads_parity.py` runs 3 queries on 4 files (good with blank lines, a bad float at row 200124, a ragged row, two errors where the first must win) at 1, 2, 4, 7, 16 and 64 threads and requires identical exit code, stdout and stderr: 12 of 12 pass. On an error the first failing chunk is re-parsed with its true line offset, so messages and row numbers match the single-threaded loader.
 - Speed, unpinned, 5 runs, whole process (min ms, 1 thread vs default): 1e6 rows global corr 172 vs 104 (1.65x), group-by 157 vs 92 (1.71x); 5e6 rows global corr 884 vs 489 (1.81x), group-by 842 vs 499 (1.69x). Run-to-run spread at 5e6 rows was large (global corr median 1075 vs 668 ms), so these are minimums and rough.
 - Where the time goes (temporary phase timers, 5e6 rows, 241 MB file, best of 4, since removed): reading the file into a `String` took about 100 ms, the quote scans about 22 ms, and the parallel parse about 78 ms at 16 threads (545 ms at 1 thread for corr's two columns). Concatenating the per-thread builders took about 106 ms for the corr query and about 27 ms for a single numeric column. About 190 ms of the corr query's 497 ms wall time was outside `load()` and was not profiled. Scaling from the unpinned curve: times flatten at 4 to 8 threads (corr 858 ms at 1 thread, about 490 ms at 8 to 16); pinning to 4 cores gave the same time as 4 unpinned threads, so the cores are not the limit.
 - Reverted experiment: reserving the final capacity before concatenation (`reserve_exact`) gave no measurable speedup and the Arrow leak check then failed in 4 of 5 reruns (RSS growth 56 to 135 MB over 8 runs, versus flat or falling in 3 of 3 runs without it). I reverted it and did not find out whether that was a real leak or allocator behaviour.
 
 ## Quoted CSV fields
-`split_quoted` in `front/src/exec.rs` handles RFC 4180 style quoting on lines that contain a `"`: a field starting with a quote is quoted, `""` is a literal quote, and commas inside quotes are kept. Quoted fields containing newlines are rejected with an error, because the parallel loader splits the file at newline boundaries. Malformed quoting (a quote inside an unquoted field, text after a closing quote, an unterminated quote) is reported with the row number.
+`split_quoted` in `front/src/exec.rs` handles RFC 4180 style quoting on lines that contain a `"`: a field starting with a quote is quoted, `""` is a literal quote, and commas inside quotes are kept. Quoted fields may contain newlines (LF or CRLF): the loader cuts chunks only at newlines outside quotes, decided by quote parity, and error row numbers count physical lines. Malformed quoting (a quote inside an unquoted field, text after a closing quote, an unterminated quote) is reported with the row number.
 - Tests: a Rust round-trip test (comma, escaped quote, empty field) and its three error cases; `front/tests/quoted.py` (10 checks, passing) on 300k rows of 14 awkward strings (commas, quotes, a lone quote, accents, CJK, leading and trailing spaces): group-by, sort and filter on the string column match DuckDB at 1 and 16 threads, and four corrupted files give identical errors at 1, 2, 7, 16 and 64 threads.
 - Cost on unquoted files: the loader now checks each line for a quote. A build before this change (commit ae4873f) and the current build, run interleaved 9 times each on 1e6 unquoted rows (group-by with corr, 1 thread, pinned to core 4), took min 320 ms and 326 ms, max 330 ms and 344 ms, with identical output. That is about 2% slower, within the run-to-run noise measured earlier (about 11%), so no slowdown is established, but a small one is not ruled out. One machine, one query.
 - DuckDB reads an empty CSV field as NULL, while voo reads an empty string field as an empty string (nulls exist only for numeric and bool columns), so this test compares through `coalesce(name, '')`. That difference is real behaviour, not a bug fix.
@@ -159,7 +159,7 @@ Limits: expressions are evaluated row by row like `mutate` (see the cost above);
 ## Not done (so Phase 2 is NOT complete)
 - Packaging: a Linux x86_64 wheel exists (see above); no manylinux build, no macOS or Windows, not published, tested on Python 3.14 only.
 - Distribution timings cover sort and group-by on 7 distributions at 1e6 rows, one run configuration; no timings for other kernels or sizes.
-- Parquet or a native binary format; CSV only, with no quoted fields that contain newlines. Nulls exist only as empty numeric or bool CSV fields (see above).
+- Parquet or a native binary format; CSV only. Nulls exist only as empty numeric or bool CSV fields (see above).
 - A Wasm component with a custom WIT interface exposing the engine (a WASI command component exists, see above).
 - Sort and group-by: single numeric-key sorts use an 11-bit stable LSD radix over (key, row) pairs (not the Phase 0 kernel itself, which sorts bare u64 values); multi-key and string sorts use a comparison sort. Single-key group-by uses a hash map with a cheap hasher over per-group row-index vectors, not the Phase 0 open-addressing table, so aggregation is not streaming. Measured before projection pushdown, these two changes gave only a small speedup (sort query 705 to 663 ms).
 - Only the native CSV loader and filter are multithreaded; sort, grouping, aggregation and all Wasm builds are single-threaded (parallel aggregation was tried and gave no gain, see above). The only optimizer rule is projection pushdown (plus `sort |> limit` reordering n rows); no predicate pushdown, no fusion, no cost model.
@@ -188,3 +188,26 @@ Across the three expression queries the row/vector ratio ranged from 1.02x to 1.
 
 
 **Correction.** An earlier commit (197e365) recorded this change as rejected. That was wrong: the timing script's baseline query, a bare `count()`, failed on both paths with 'aggregate over empty input'. Projection pushdown pruned every column, so the table loaded with 0 rows. That bug is fixed separately (`front/tests/count_only.py`), and the timings below were re-taken after the fix.
+
+
+## Quoted fields with embedded newlines (2026-12-31)
+
+A quoted CSV field may now contain newlines (LF or CRLF). The parallel loader cuts chunks only at newlines outside quotes, using quote parity (each `"` toggles; `""` toggles twice). A record iterator then splits each chunk into records the same way and reports error rows as physical line numbers. Files with no `"` keep the old line-splitting path.
+
+**Tests.** `tests/quoted_nl.py` (21 checks) covers small LF, CRLF and no-final-newline files at 1, 2 and 16 threads; three error cases (stray quote after a multi-line field, unterminated field, text after a closing quote) with identical output across thread counts and the expected row number; and a 200,000-row file with multi-line names compared with DuckDB (count, group-by, sort) at 1, 3 and 16 threads. The old "embedded newline is an error" case was removed from `tests/quoted.py`. Two seeded bugs were caught: splitting chunks without quote parity (11 failing checks) and a record iterator that ignores quotes (many failing checks). All other suites and 20 Rust tests pass.
+
+**Cost.** 1e6 rows, group-by on a string column, median of 9 runs, old and new binaries interleaved, one laptop with ±10-20% noise. Outputs were identical in every run.
+
+| File | Threads | Before (ms) | After (ms) | After / before |
+|---|---|---|---|---|
+| plain.csv | 1 thread | 227.3 | 234.1 | 1.03x |
+| plain.csv | default | 158.0 | 157.3 | 1.00x |
+| quoted.csv | 1 thread | 302.2 | 307.4 | 1.02x |
+| quoted.csv | default | 185.4 | 189.6 | 1.02x |
+
+A 1e6-row file where every 5th name contains a newline (new capability, no earlier baseline):
+
+| Threads | After (ms) |
+|---|---|
+| 1 thread | 253.2 |
+| default | 165.1 |

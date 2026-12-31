@@ -38,7 +38,7 @@ for th in ("1", "16"):
     bad += not ok; print("PASS" if ok else "FAIL", f"filter on comma string, {th} threads", rc, out.strip()[-20:], ref)
 lines = raw.splitlines()
 for label, fix in [("stray quote", lambda l: l.__setitem__(200_000, '1,ab"c,0.5')), ("unterminated", lambda l: l.__setitem__(250_000, '1,"abc,0.5')),
-                   ("text after quote", lambda l: l.__setitem__(120_000, '1,"ab"c,0.5')), ("embedded newline", lambda l: l.__setitem__(150_000, '1,"two\nlines",0.5'))]:
+                   ("text after quote", lambda l: l.__setitem__(120_000, '1,"ab"c,0.5'))]:
     l2 = list(lines); fix(l2)
     open(f"{d}/t.csv", "w").write("\n".join(l2) + "\n")
     res = {th: voo("t |> agg(n: count());", th) for th in ("1", "2", "7", "16", "64")}

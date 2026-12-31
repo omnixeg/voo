@@ -743,16 +743,30 @@ fn threads_for(len: usize) -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get()).min(16)
 }
 
-// Splits at newline boundaries; every range starts at the beginning of a line.
+// Splits at record boundaries, meaning newlines outside quoted fields, so every range starts at the beginning of a
+// record. Quote parity (each `"` toggles; a doubled `""` toggles twice) says whether a position is inside a quoted field.
 fn split_ranges(body: &str, n: usize) -> Vec<std::ops::Range<usize>> {
     let b = body.as_bytes();
+    let has_quote = b.contains(&b'"');
     let mut cuts = vec![0usize];
+    let (mut counted, mut quotes) = (0usize, 0usize);
     for i in 1..n {
-        let start = (b.len() / n * i).max(*cuts.last().unwrap());
-        if let Some(p) = b[start..].iter().position(|&c| c == b'\n') {
-            let c = start + p + 1;
-            if c > *cuts.last().unwrap() && c < b.len() {
-                cuts.push(c);
+        let last = *cuts.last().unwrap();
+        let start = (b.len() / n * i).max(last);
+        if has_quote && start > counted {
+            quotes += b[counted..start].iter().filter(|&&c| c == b'"').count();
+            counted = start;
+        }
+        let mut in_q = quotes % 2 == 1;
+        for (p, &c) in b[start..].iter().enumerate() {
+            if c == b'"' {
+                in_q = !in_q;
+            } else if c == b'\n' && !in_q {
+                let cut = start + p + 1;
+                if cut > last && cut < b.len() {
+                    cuts.push(cut);
+                }
+                break;
             }
         }
     }
@@ -760,8 +774,8 @@ fn split_ranges(body: &str, n: usize) -> Vec<std::ops::Range<usize>> {
     cuts.windows(2).map(|w| w[0]..w[1]).collect()
 }
 
-// RFC 4180 style: a field starting with `"` is quoted and `""` is a literal quote. Quoted fields may not contain
-// newlines, which keeps splitting the file at newline boundaries valid for the parallel loader.
+// RFC 4180 style: a field starting with `"` is quoted and `""` is a literal quote. A quoted field may contain newlines;
+// the loader hands this function whole records (see Recs).
 fn split_quoted(line: &str) -> Result<Vec<String>, String> {
     let mut out = vec![];
     let mut cur = String::new();
@@ -797,18 +811,57 @@ fn split_quoted(line: &str) -> Result<Vec<String>, String> {
         at_start = false;
     }
     if in_q {
-        return Err("unterminated quoted field (quoted fields containing newlines are not supported)".into());
+        return Err("unterminated quoted field".into());
     }
     out.push(cur);
     Ok(out)
 }
 
+// Iterates CSV records: a newline ends a record unless it is inside a quoted field. Yields the physical line index where
+// each record starts, so error rows match the file's line numbers.
+struct Recs<'a> {
+    t: &'a str,
+    pos: usize,
+    line: usize,
+}
+
+impl<'a> Iterator for Recs<'a> {
+    type Item = (usize, &'a str);
+    fn next(&mut self) -> Option<Self::Item> {
+        let t = self.t;
+        let b = t.as_bytes();
+        if self.pos >= b.len() {
+            return None;
+        }
+        let start = self.pos;
+        let (mut open, mut inner_nl, mut end) = (false, 0usize, b.len());
+        for (p, &c) in b[start..].iter().enumerate() {
+            if c == b'"' {
+                open = !open;
+            } else if c == b'\n' {
+                if open {
+                    inner_nl += 1;
+                } else {
+                    end = start + p;
+                    break;
+                }
+            }
+        }
+        let terminated = end < b.len();
+        self.pos = if terminated { end + 1 } else { b.len() };
+        let ln = self.line;
+        self.line += 1 + inner_nl;
+        let rec = &t[start..end];
+        Some((ln, if terminated { rec.strip_suffix('\r').unwrap_or(rec) } else { rec }))
+    }
+}
+
 fn parse_chunk(text: &str, slot: &[Vec<usize>], specs: &[(String, String)], ncols: usize, line_base: usize) -> Result<Chunk, String> {
     let mut builders: Vec<Builder> = specs.iter().map(|(_, ty)| Builder::new(ty)).collect::<Result<_, _>>()?;
     let mut nulls: Vec<Vec<usize>> = vec![vec![]; specs.len()];
-    for (ln, line) in text.lines().enumerate() {
+    let mut one = |ln: usize, line: &str| -> Result<(), String> {
         if line.is_empty() {
-            continue;
+            return Ok(());
         }
         let row = line_base + ln + 2;
         let quoted = if line.contains('"') { Some(split_quoted(line).map_err(|e| format!("row {}: {}", row, e))?) } else { None };
@@ -842,6 +895,17 @@ fn parse_chunk(text: &str, slot: &[Vec<usize>], specs: &[(String, String)], ncol
         }
         if cnt != ncols {
             return Err(format!("row has {} fields, header has {}", cnt, ncols));
+        }
+        Ok(())
+    };
+    if text.as_bytes().contains(&b'"') {
+        let recs = Recs { t: text, pos: 0, line: 0 };
+        for (ln, rec) in recs {
+            one(ln, rec)?;
+        }
+    } else {
+        for (ln, line) in text.lines().enumerate() {
+            one(ln, line)?;
         }
     }
     Ok((builders, nulls))
