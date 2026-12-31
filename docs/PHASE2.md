@@ -688,7 +688,19 @@ Idea: the string-key map in `aggregate` used the default SipHash. The experiment
 Gate, fixed before the run (1 thread, 1M rows, medians of 9 interleaved runs, two repetitions, both had to pass): string group-by on 101k keys at least 1.10x faster; group-by on 100k shared-prefix keys, on 1,000 keys, on 1M unique keys and an int group-by at most 1.05x slower; outputs identical. Result: **FAIL**. The new hasher was slower, not faster. Run output (copied from `/tmp/voo-verify/hs_summary.txt`, not saved in the repo):
 
 ```
-rep 1 string group-by (101k keys)    old   464.0 ms  new   541.9 ms  old/new  0.86x  identical: True  gain 1.1: MISS\nrep 1 prefix-key group-by (100k)     old   379.3 ms  new   418.9 ms  old/new  0.91x  identical: True  cost 1.05: MISS\nrep 1 string group-by (1000 keys)    old   246.4 ms  new   235.1 ms  old/new  1.05x  identical: True  cost 1.05: ok\nrep 1 string group-by (1M unique)    old  1116.7 ms  new  1153.7 ms  old/new  0.97x  identical: True  cost 1.05: ok\nrep 1 int group-by (1000 groups)     old   218.4 ms  new   213.5 ms  old/new  1.02x  identical: True  cost 1.05: ok\nrep 1: FAIL\nrep 2 string group-by (101k keys)    old   440.9 ms  new   500.1 ms  old/new  0.88x  identical: True  gain 1.1: MISS\nrep 2 prefix-key group-by (100k)     old   379.6 ms  new   429.6 ms  old/new  0.88x  identical: True  cost 1.05: MISS\nrep 2 string group-by (1000 keys)    old   245.3 ms  new   238.2 ms  old/new  1.03x  identical: True  cost 1.05: ok\nrep 2 string group-by (1M unique)    old  1131.2 ms  new  1160.0 ms  old/new  0.98x  identical: True  cost 1.05: ok\nrep 2 int group-by (1000 groups)     old   214.8 ms  new   211.7 ms  old/new  1.01x  identical: True  cost 1.05: ok\nrep 2: FAIL\nGATE string hasher (101k-key group-by >= 1.10x; prefix, 1000-key, 1M-unique and int group-by <= 1.05x slower; identical; both reps): FAIL
+rep 1 string group-by (101k keys)    old   464.0 ms  new   541.9 ms  old/new  0.86x  identical: True  gain 1.1: MISS
+rep 1 prefix-key group-by (100k)     old   379.3 ms  new   418.9 ms  old/new  0.91x  identical: True  cost 1.05: MISS
+rep 1 string group-by (1000 keys)    old   246.4 ms  new   235.1 ms  old/new  1.05x  identical: True  cost 1.05: ok
+rep 1 string group-by (1M unique)    old  1116.7 ms  new  1153.7 ms  old/new  0.97x  identical: True  cost 1.05: ok
+rep 1 int group-by (1000 groups)     old   218.4 ms  new   213.5 ms  old/new  1.02x  identical: True  cost 1.05: ok
+rep 1: FAIL
+rep 2 string group-by (101k keys)    old   440.9 ms  new   500.1 ms  old/new  0.88x  identical: True  gain 1.1: MISS
+rep 2 prefix-key group-by (100k)     old   379.6 ms  new   429.6 ms  old/new  0.88x  identical: True  cost 1.05: MISS
+rep 2 string group-by (1000 keys)    old   245.3 ms  new   238.2 ms  old/new  1.03x  identical: True  cost 1.05: ok
+rep 2 string group-by (1M unique)    old  1131.2 ms  new  1160.0 ms  old/new  0.98x  identical: True  cost 1.05: ok
+rep 2 int group-by (1000 groups)     old   214.8 ms  new   211.7 ms  old/new  1.01x  identical: True  cost 1.05: ok
+rep 2: FAIL
+GATE string hasher (101k-key group-by >= 1.10x; prefix, 1000-key, 1M-unique and int group-by <= 1.05x slower; identical; both reps): FAIL
 ```
 
 The code change was reverted. Follow-up with a throwaway prototype outside the repo (the same arena layout and the same `HashMap<&str, u64>` key-coding loop, 1M rows, 1 thread, medians of 9, default target-cpu and target-cpu=native): the hasher is slower in isolation too, so the cause is the hasher, not the rest of the engine. 101k mixed keys: SipHash 63.3 ms, the experimental hasher 112.6 ms (1.78x slower), a variant that ignores the string terminator write 109.5 ms (1.73x). 100k shared-prefix keys: SipHash 46.8 ms, experimental 90.7 ms (1.94x), variant 91.3 ms (1.95x). With target-cpu=native the ratios were 1.6x-1.96x. Codes were identical across hashers. I did not find why (candidate causes, untested: the folded multiply produces poor low or top bits for these keys, or the remainder path is costly). The earlier note here that cache misses dominate was an untested guess and the prototype does not support it. Also measured: key coding with the default SipHash is only about 47-63 ms of the roughly 173 ms that grouping adds over loading the string column (329.7 ms for `group(s) |> agg(count())` against 156.7 ms for loading `s` alone), so a perfect hasher could save well under a third of that. The rest of grouping (group-id assignment, counting sort into the flat index, aggregation, sorting the groups) is not yet profiled. Figures were copied from run output, not saved.
@@ -771,7 +783,19 @@ Hypothesis from the load profile above: the 23.2 ms chunk merge at 8 threads com
 Gate, fixed before the run (1M rows, medians of 9 interleaved runs, two repetitions, both had to pass): load of `k,g` at 8 threads at least 1.10x faster; load at 1 and 16 threads, a string-only load at 8 threads and an int group-by at 8 threads at most 1.05x slower; outputs identical. Result: **FAIL** on both repetitions (load at 8 threads 0.99x and 0.99x). Run output (copied from `/tmp/voo-verify/ld_summary.txt`, not saved in the repo):
 
 ```
-rep 1 load k,g, 8 threads        old    94.2 ms  new    94.7 ms  old/new  0.99x  identical: True  gain 1.1: MISS\nrep 1 load k,g, 1 thread         old   157.7 ms  new   155.2 ms  old/new  1.02x  identical: True  cost 1.05: ok\nrep 1 load k,g, 16 threads       old    93.6 ms  new    95.8 ms  old/new  0.98x  identical: True  cost 1.05: ok\nrep 1 load s, 8 threads          old   133.0 ms  new   130.9 ms  old/new  1.02x  identical: True  cost 1.05: ok\nrep 1 int group-by, 8 threads    old   110.6 ms  new   111.5 ms  old/new  0.99x  identical: True  cost 1.05: ok\nrep 1: FAIL\nrep 2 load k,g, 8 threads        old    92.5 ms  new    93.7 ms  old/new  0.99x  identical: True  gain 1.1: MISS\nrep 2 load k,g, 1 thread         old   155.6 ms  new   154.6 ms  old/new  1.01x  identical: True  cost 1.05: ok\nrep 2 load k,g, 16 threads       old    93.7 ms  new    93.5 ms  old/new  1.00x  identical: True  cost 1.05: ok\nrep 2 load s, 8 threads          old   133.8 ms  new   134.6 ms  old/new  0.99x  identical: True  cost 1.05: ok\nrep 2 int group-by, 8 threads    old   113.2 ms  new   108.8 ms  old/new  1.04x  identical: True  cost 1.05: ok\nrep 2: FAIL\nGATE chunk merge reserve (load k,g at 8 threads >= 1.10x; other cases <= 1.05x slower; identical; both reps): FAIL
+rep 1 load k,g, 8 threads        old    94.2 ms  new    94.7 ms  old/new  0.99x  identical: True  gain 1.1: MISS
+rep 1 load k,g, 1 thread         old   157.7 ms  new   155.2 ms  old/new  1.02x  identical: True  cost 1.05: ok
+rep 1 load k,g, 16 threads       old    93.6 ms  new    95.8 ms  old/new  0.98x  identical: True  cost 1.05: ok
+rep 1 load s, 8 threads          old   133.0 ms  new   130.9 ms  old/new  1.02x  identical: True  cost 1.05: ok
+rep 1 int group-by, 8 threads    old   110.6 ms  new   111.5 ms  old/new  0.99x  identical: True  cost 1.05: ok
+rep 1: FAIL
+rep 2 load k,g, 8 threads        old    92.5 ms  new    93.7 ms  old/new  0.99x  identical: True  gain 1.1: MISS
+rep 2 load k,g, 1 thread         old   155.6 ms  new   154.6 ms  old/new  1.01x  identical: True  cost 1.05: ok
+rep 2 load k,g, 16 threads       old    93.7 ms  new    93.5 ms  old/new  1.00x  identical: True  cost 1.05: ok
+rep 2 load s, 8 threads          old   133.8 ms  new   134.6 ms  old/new  0.99x  identical: True  cost 1.05: ok
+rep 2 int group-by, 8 threads    old   113.2 ms  new   108.8 ms  old/new  1.04x  identical: True  cost 1.05: ok
+rep 2: FAIL
+GATE chunk merge reserve (load k,g at 8 threads >= 1.10x; other cases <= 1.05x slower; identical; both reps): FAIL
 ```
 
 The code change was reverted. The hypothesis is falsified: reserving removes reallocation and the time did not move, so the merge cost is something else (untested candidates: first-touch page faults on the destination, the memory copy itself, or dropping the chunk vectors).
@@ -804,13 +828,31 @@ Change: with more than one CSV chunk, the final columns are allocated once and e
 Gate, fixed before the run (same as the reverted reserve experiment): load of `k,g` at 8 threads at least 1.10x faster; load at 1 and 16 threads, string load at 8 threads and int group-by at 8 threads at most 1.05x slower; outputs identical; both repetitions. Result: **formally FAIL**: in repetition 2 the 1-thread load of `k,g` was 0.95x old/new (1.056x slower, limit 1.05x). Everything else passed. Run output (copied from `/tmp/voo-verify/pl_summary.txt`, not saved in the repo):
 
 ```
-rep 1 load k,g, 8 threads        old   115.9 ms  new   102.9 ms  old/new  1.13x  identical: True  gain 1.1: ok\nrep 1 load k,g, 1 thread         old   177.1 ms  new   174.3 ms  old/new  1.02x  identical: True  cost 1.05: ok\nrep 1 load k,g, 16 threads       old   118.5 ms  new   103.7 ms  old/new  1.14x  identical: True  cost 1.05: ok\nrep 1 load s, 8 threads          old   162.0 ms  new   111.1 ms  old/new  1.46x  identical: True  cost 1.05: ok\nrep 1 int group-by, 8 threads    old   127.7 ms  new   126.1 ms  old/new  1.01x  identical: True  cost 1.05: ok\nrep 1: PASS\nrep 2 load k,g, 8 threads        old   108.2 ms  new    92.4 ms  old/new  1.17x  identical: True  gain 1.1: ok\nrep 2 load k,g, 1 thread         old   170.7 ms  new   180.2 ms  old/new  0.95x  identical: True  cost 1.05: MISS\nrep 2 load k,g, 16 threads       old   104.6 ms  new    91.3 ms  old/new  1.15x  identical: True  cost 1.05: ok\nrep 2 load s, 8 threads          old   152.8 ms  new   109.2 ms  old/new  1.40x  identical: True  cost 1.05: ok\nrep 2 int group-by, 8 threads    old   116.9 ms  new   110.6 ms  old/new  1.06x  identical: True  cost 1.05: ok\nrep 2: FAIL\nGATE chunk merge reserve (load k,g at 8 threads >= 1.10x; other cases <= 1.05x slower; identical; both reps): FAIL
+rep 1 load k,g, 8 threads        old   115.9 ms  new   102.9 ms  old/new  1.13x  identical: True  gain 1.1: ok
+rep 1 load k,g, 1 thread         old   177.1 ms  new   174.3 ms  old/new  1.02x  identical: True  cost 1.05: ok
+rep 1 load k,g, 16 threads       old   118.5 ms  new   103.7 ms  old/new  1.14x  identical: True  cost 1.05: ok
+rep 1 load s, 8 threads          old   162.0 ms  new   111.1 ms  old/new  1.46x  identical: True  cost 1.05: ok
+rep 1 int group-by, 8 threads    old   127.7 ms  new   126.1 ms  old/new  1.01x  identical: True  cost 1.05: ok
+rep 1: PASS
+rep 2 load k,g, 8 threads        old   108.2 ms  new    92.4 ms  old/new  1.17x  identical: True  gain 1.1: ok
+rep 2 load k,g, 1 thread         old   170.7 ms  new   180.2 ms  old/new  0.95x  identical: True  cost 1.05: MISS
+rep 2 load k,g, 16 threads       old   104.6 ms  new    91.3 ms  old/new  1.15x  identical: True  cost 1.05: ok
+rep 2 load s, 8 threads          old   152.8 ms  new   109.2 ms  old/new  1.40x  identical: True  cost 1.05: ok
+rep 2 int group-by, 8 threads    old   116.9 ms  new   110.6 ms  old/new  1.06x  identical: True  cost 1.05: ok
+rep 2: FAIL
+GATE chunk merge reserve (load k,g at 8 threads >= 1.10x; other cases <= 1.05x slower; identical; both reps): FAIL
 ```
 
 Because the 1-thread path runs the same code as before (one chunk skips the new merge), I suspected noise and set a stricter follow-up gate AFTER seeing that miss: 1-thread loads of `k,g` and of `s`, 3 repetitions of 21 interleaved runs, new/old at most 1.05 in every repetition, identical outputs. Result: **PASS**, worst case 1.033. Run output (`/tmp/voo-verify/pl1_summary.txt`):
 
 ```
-rep 1 load k,g, 1 thread   old   159.2 ms  new   164.4 ms  new/old 1.033  identical: True  cost 1.05: ok\nrep 1 load s, 1 thread     old   195.5 ms  new   191.1 ms  new/old 0.977  identical: True  cost 1.05: ok\nrep 2 load k,g, 1 thread   old   156.8 ms  new   160.4 ms  new/old 1.023  identical: True  cost 1.05: ok\nrep 2 load s, 1 thread     old   191.6 ms  new   188.7 ms  new/old 0.985  identical: True  cost 1.05: ok\nrep 3 load k,g, 1 thread   old   158.1 ms  new   160.9 ms  new/old 1.018  identical: True  cost 1.05: ok\nrep 3 load s, 1 thread     old   200.1 ms  new   197.0 ms  new/old 0.984  identical: True  cost 1.05: ok\nFOLLOW-UP GATE (1-thread loads, new/old <= 1.05 in all 3 reps; identical): PASS
+rep 1 load k,g, 1 thread   old   159.2 ms  new   164.4 ms  new/old 1.033  identical: True  cost 1.05: ok
+rep 1 load s, 1 thread     old   195.5 ms  new   191.1 ms  new/old 0.977  identical: True  cost 1.05: ok
+rep 2 load k,g, 1 thread   old   156.8 ms  new   160.4 ms  new/old 1.023  identical: True  cost 1.05: ok
+rep 2 load s, 1 thread     old   191.6 ms  new   188.7 ms  new/old 0.985  identical: True  cost 1.05: ok
+rep 3 load k,g, 1 thread   old   158.1 ms  new   160.9 ms  new/old 1.018  identical: True  cost 1.05: ok
+rep 3 load s, 1 thread     old   200.1 ms  new   197.0 ms  new/old 0.984  identical: True  cost 1.05: ok
+FOLLOW-UP GATE (1-thread loads, new/old <= 1.05 in all 3 reps; identical): PASS
 ```
 
 Decision: kept. Note that the follow-up gate was chosen after the miss, so the original pre-set gate was not met; the evidence for keeping is the follow-up. Gains: 8-thread load of `k,g` 1.13x and 1.17x, 16 threads 1.14x and 1.15x, string load at 8 threads 1.46x and 1.40x; int group-by at 8 threads 1.01x and 1.06x (not claimed as a gain).
@@ -825,7 +867,19 @@ Idea: `front/Cargo.toml` has no `[profile.release]`, so builds use the defaults.
 Gate, fixed before the run (1 thread, 1M rows, five-query set, medians of 9 interleaved runs, two repetitions, both had to pass): no query more than 1.03x slower; at least 3 of 5 queries at least 1.05x faster; outputs identical. Result: **FAIL** on both repetitions: only 2 of 5 queries reached 1.05x (string contains filter 1.06x and 1.07x, string group-by 1.04x and 1.06x, int group-by 1.06x and 1.04x, string sort 0.99x and 1.02x, int sort 1.02x and 1.01x); no query got slower than 1.011x new/old. Outputs identical. Run output (copied from `/tmp/voo-verify/lto_summary.txt`, not saved in the repo):
 
 ```
-rep 1 string group-by          old   318.1 ms  new   306.1 ms  old/new  1.04x  identical: True\nrep 1 string sort              old   586.5 ms  new   593.1 ms  old/new  0.99x  identical: True\nrep 1 string contains filter   old   311.6 ms  new   293.9 ms  old/new  1.06x  identical: True\nrep 1 int group-by             old   218.2 ms  new   205.2 ms  old/new  1.06x  identical: True\nrep 1 int sort                 old   302.2 ms  new   297.0 ms  old/new  1.02x  identical: True\nrep 1: worst new/old 1.011, queries >= 1.05x faster: 2/5 -> FAIL\nrep 2 string group-by          old   329.0 ms  new   311.5 ms  old/new  1.06x  identical: True\nrep 2 string sort              old   561.0 ms  new   551.3 ms  old/new  1.02x  identical: True\nrep 2 string contains filter   old   199.2 ms  new   185.4 ms  old/new  1.07x  identical: True\nrep 2 int group-by             old   142.3 ms  new   136.8 ms  old/new  1.04x  identical: True\nrep 2 int sort                 old   202.0 ms  new   200.3 ms  old/new  1.01x  identical: True\nrep 2: worst new/old 0.992, queries >= 1.05x faster: 2/5 -> FAIL\nGATE LTO (no query > 1.03x slower; >= 3 of 5 queries >= 1.05x faster; identical; both reps): FAIL
+rep 1 string group-by          old   318.1 ms  new   306.1 ms  old/new  1.04x  identical: True
+rep 1 string sort              old   586.5 ms  new   593.1 ms  old/new  0.99x  identical: True
+rep 1 string contains filter   old   311.6 ms  new   293.9 ms  old/new  1.06x  identical: True
+rep 1 int group-by             old   218.2 ms  new   205.2 ms  old/new  1.06x  identical: True
+rep 1 int sort                 old   302.2 ms  new   297.0 ms  old/new  1.02x  identical: True
+rep 1: worst new/old 1.011, queries >= 1.05x faster: 2/5 -> FAIL
+rep 2 string group-by          old   329.0 ms  new   311.5 ms  old/new  1.06x  identical: True
+rep 2 string sort              old   561.0 ms  new   551.3 ms  old/new  1.02x  identical: True
+rep 2 string contains filter   old   199.2 ms  new   185.4 ms  old/new  1.07x  identical: True
+rep 2 int group-by             old   142.3 ms  new   136.8 ms  old/new  1.04x  identical: True
+rep 2 int sort                 old   202.0 ms  new   200.3 ms  old/new  1.01x  identical: True
+rep 2: worst new/old 0.992, queries >= 1.05x faster: 2/5 -> FAIL
+GATE LTO (no query > 1.03x slower; >= 3 of 5 queries >= 1.05x faster; identical; both reps): FAIL
 ```
 
 The change was reverted. Not gated and therefore not claimed as a reason to keep it: the binary was 1,013,784 bytes against 1,241,024 (18% smaller), build time was 11 s, and clippy, the 20 Rust tests, the diff suites, FFI/capsule under heap checking and Wasm parity all passed with it. If binary size matters for the "lightest" goal, a size gate set beforehand could justify the profile on its own. The speed effect is small (about 1.0x-1.07x, within the 10-20% run-to-run noise).
@@ -848,7 +902,21 @@ Change: `sort_idx` sorts one chunk of row indices per thread, then merges the ch
 Gate, fixed before the run (1M rows, medians of 9 interleaved runs, two repetitions, both had to pass): string sort at 8 threads at least 1.30x faster; two-key (string, int) sort at 8 threads at least 1.15x; string sort and two-key sort at 1 thread, int sort at 8 threads and string sort at 16 threads at most 1.05x slower; outputs identical. Result: **PASS** on both repetitions. Run output (copied from `/tmp/voo-verify/sp_summary.txt`, not saved in the repo):
 
 ```
-rep 1 string sort, 8 threads         old   456.3 ms  new   271.5 ms  old/new  1.68x  identical: True  gain 1.3: ok\nrep 1 two-key sort (s,k), 8 threads  old   654.8 ms  new   374.5 ms  old/new  1.75x  identical: True  gain 1.15: ok\nrep 1 string sort, 1 thread          old   546.4 ms  new   541.7 ms  old/new  1.01x  identical: True  cost 1.05: ok\nrep 1 two-key sort, 1 thread         old   748.5 ms  new   771.7 ms  old/new  0.97x  identical: True  cost 1.05: ok\nrep 1 int sort, 8 threads            old   145.4 ms  new   140.4 ms  old/new  1.04x  identical: True  cost 1.05: ok\nrep 1 string sort, 16 threads        old   480.5 ms  new   287.5 ms  old/new  1.67x  identical: True  cost 1.05: ok\nrep 1: PASS\nrep 2 string sort, 8 threads         old   467.2 ms  new   278.2 ms  old/new  1.68x  identical: True  gain 1.3: ok\nrep 2 two-key sort (s,k), 8 threads  old   703.7 ms  new   394.5 ms  old/new  1.78x  identical: True  gain 1.15: ok\nrep 2 string sort, 1 thread          old   566.0 ms  new   555.1 ms  old/new  1.02x  identical: True  cost 1.05: ok\nrep 2 two-key sort, 1 thread         old   737.8 ms  new   713.6 ms  old/new  1.03x  identical: True  cost 1.05: ok\nrep 2 int sort, 8 threads            old   140.1 ms  new   145.5 ms  old/new  0.96x  identical: True  cost 1.05: ok\nrep 2 string sort, 16 threads        old   476.9 ms  new   280.1 ms  old/new  1.70x  identical: True  cost 1.05: ok\nrep 2: PASS\nGATE parallel stable sort (string sort 8T >= 1.30x, two-key 8T >= 1.15x; 1T sorts, int sort 8T, string sort 16T <= 1.05x slower; identical; both reps): PASS
+rep 1 string sort, 8 threads         old   456.3 ms  new   271.5 ms  old/new  1.68x  identical: True  gain 1.3: ok
+rep 1 two-key sort (s,k), 8 threads  old   654.8 ms  new   374.5 ms  old/new  1.75x  identical: True  gain 1.15: ok
+rep 1 string sort, 1 thread          old   546.4 ms  new   541.7 ms  old/new  1.01x  identical: True  cost 1.05: ok
+rep 1 two-key sort, 1 thread         old   748.5 ms  new   771.7 ms  old/new  0.97x  identical: True  cost 1.05: ok
+rep 1 int sort, 8 threads            old   145.4 ms  new   140.4 ms  old/new  1.04x  identical: True  cost 1.05: ok
+rep 1 string sort, 16 threads        old   480.5 ms  new   287.5 ms  old/new  1.67x  identical: True  cost 1.05: ok
+rep 1: PASS
+rep 2 string sort, 8 threads         old   467.2 ms  new   278.2 ms  old/new  1.68x  identical: True  gain 1.3: ok
+rep 2 two-key sort (s,k), 8 threads  old   703.7 ms  new   394.5 ms  old/new  1.78x  identical: True  gain 1.15: ok
+rep 2 string sort, 1 thread          old   566.0 ms  new   555.1 ms  old/new  1.02x  identical: True  cost 1.05: ok
+rep 2 two-key sort, 1 thread         old   737.8 ms  new   713.6 ms  old/new  1.03x  identical: True  cost 1.05: ok
+rep 2 int sort, 8 threads            old   140.1 ms  new   145.5 ms  old/new  0.96x  identical: True  cost 1.05: ok
+rep 2 string sort, 16 threads        old   476.9 ms  new   280.1 ms  old/new  1.70x  identical: True  cost 1.05: ok
+rep 2: PASS
+GATE parallel stable sort (string sort 8T >= 1.30x, two-key 8T >= 1.15x; 1T sorts, int sort 8T, string sort 16T <= 1.05x slower; identical; both reps): PASS
 ```
 
 Test: `front/tests/sortpar_diff.py` (57 checks per seed) uses 100,003 rows with many tied keys, compares 9 queries at 2, 3, 5, 8 and 16 threads with a pre-change binary, and checks plain-Python stable-sort oracles (ascending, descending with row order kept on ties, two keys with nulls last) at 1, 3, 8 and 16 threads. Seeded bugs: an unstable merge (right run wins ties) and a wrong split between runs each fail 49 `sortpar_diff` checks, while `strsort_diff` and `psort_diff` report 0 failures for both, so stability of the parallel merge is covered only by `sortpar_diff`. Also passing in the run: clippy (default and parquet), 20 Rust tests, the other suites listed in the run, FFI under heap checking and Wasm parity. A full fresh-export verification is recorded in STATUS.md.
@@ -884,7 +952,19 @@ Change: `read_text` replaces both `read_to_string` calls. On Unix, for files of 
 Gate, fixed before the run (1M rows, page-cached 64 MB file, medians of 9 interleaved runs, two repetitions, both had to pass): load of `k,g` at 8 threads at least 1.15x faster; string load at 8 threads at least 1.10x; load at 1 and 16 threads and int group-by at 8 threads at most 1.05x slower; outputs identical. Result: **PASS** on both repetitions. Run output (copied from `/tmp/voo-verify/rd_summary.txt`, not saved in the repo):
 
 ```
-rep 1 load k,g, 8 threads        old    68.1 ms  new    54.4 ms  old/new  1.25x  identical: True  gain 1.15: ok\nrep 1 load s, 8 threads          old    78.0 ms  new    63.4 ms  old/new  1.23x  identical: True  gain 1.1: ok\nrep 1 load k,g, 1 thread         old   139.7 ms  new   143.7 ms  old/new  0.97x  identical: True  cost 1.05: ok\nrep 1 load k,g, 16 threads       old    68.2 ms  new    61.5 ms  old/new  1.11x  identical: True  cost 1.05: ok\nrep 1 int group-by, 8 threads    old    90.3 ms  new    74.8 ms  old/new  1.21x  identical: True  cost 1.05: ok\nrep 1: PASS\nrep 2 load k,g, 8 threads        old    66.9 ms  new    54.1 ms  old/new  1.24x  identical: True  gain 1.15: ok\nrep 2 load s, 8 threads          old    77.1 ms  new    63.1 ms  old/new  1.22x  identical: True  gain 1.1: ok\nrep 2 load k,g, 1 thread         old   143.8 ms  new   144.7 ms  old/new  0.99x  identical: True  cost 1.05: ok\nrep 2 load k,g, 16 threads       old    68.9 ms  new    61.3 ms  old/new  1.12x  identical: True  cost 1.05: ok\nrep 2 int group-by, 8 threads    old    88.4 ms  new    76.5 ms  old/new  1.16x  identical: True  cost 1.05: ok\nrep 2: PASS\nGATE parallel read (load k,g 8T >= 1.15x, string load 8T >= 1.10x; 1T, 16T load and int group-by 8T <= 1.05x slower; identical; both reps): PASS
+rep 1 load k,g, 8 threads        old    68.1 ms  new    54.4 ms  old/new  1.25x  identical: True  gain 1.15: ok
+rep 1 load s, 8 threads          old    78.0 ms  new    63.4 ms  old/new  1.23x  identical: True  gain 1.1: ok
+rep 1 load k,g, 1 thread         old   139.7 ms  new   143.7 ms  old/new  0.97x  identical: True  cost 1.05: ok
+rep 1 load k,g, 16 threads       old    68.2 ms  new    61.5 ms  old/new  1.11x  identical: True  cost 1.05: ok
+rep 1 int group-by, 8 threads    old    90.3 ms  new    74.8 ms  old/new  1.21x  identical: True  cost 1.05: ok
+rep 1: PASS
+rep 2 load k,g, 8 threads        old    66.9 ms  new    54.1 ms  old/new  1.24x  identical: True  gain 1.15: ok
+rep 2 load s, 8 threads          old    77.1 ms  new    63.1 ms  old/new  1.22x  identical: True  gain 1.1: ok
+rep 2 load k,g, 1 thread         old   143.8 ms  new   144.7 ms  old/new  0.99x  identical: True  cost 1.05: ok
+rep 2 load k,g, 16 threads       old    68.9 ms  new    61.3 ms  old/new  1.12x  identical: True  cost 1.05: ok
+rep 2 int group-by, 8 threads    old    88.4 ms  new    76.5 ms  old/new  1.16x  identical: True  cost 1.05: ok
+rep 2: PASS
+GATE parallel read (load k,g 8T >= 1.15x, string load 8T >= 1.10x; 1T, 16T load and int group-by 8T <= 1.05x slower; identical; both reps): PASS
 ```
 
 Test: `front/tests/read_diff.py` (85 checks per seed) uses a 1.49 MB file so the parallel path runs, and compares stdout, stderr and exit code with a pre-change binary at 1, 2, 3, 8 and 16 threads for 16 file variants (valid, no trailing newline, CRLF, a truncated multi-byte sequence at EOF, header only, empty, a missing file, and an invalid byte at nine positions including chunk boundaries), plus a round-trip oracle and a rejection oracle. Seeded bugs: validating only the first piece fails 22 `read_diff` checks (0 in `arena_diff`). Swapped read offsets fail only 1 `read_diff` check and 0 in `arena_diff`, because the swap makes the last chunk read past the end of the file, which triggers the serial fallback; so that bug is mostly masked by design and is NOT evidence that offset errors would be caught. Also passing in the run: clippy (default and parquet), 20 Rust tests, the other suites listed in the run, FFI under heap checking and Wasm parity (Wasm uses the serial path). A full fresh-export verification is recorded in STATUS.md once it finishes.
@@ -914,7 +994,21 @@ Change: `to_csv` splits the rows into ranges (the same `split_rows` and `threads
 Gate, fixed before the run (1M rows, stdout written to a file, medians of 9 interleaved runs, two repetitions, both had to pass): int sort at 8 threads at least 1.25x faster; string sort at 8 threads at least 1.05x; int sort at 1 and 16 threads and string and int group-by at 8 threads at most 1.05x slower; outputs identical. Result: **PASS** on both repetitions. Run output (copied from `/tmp/voo-verify/pc_summary.txt`, not saved in the repo):
 
 ```
-rep 1 int sort full output, 8T         old   221.8 ms  new   172.7 ms  old/new  1.28x  identical: True  gain 1.25: ok\nrep 1 string sort full output, 8T      old   457.3 ms  new   390.9 ms  old/new  1.17x  identical: True  gain 1.05: ok\nrep 1 int sort, 1 thread               old   295.7 ms  new   299.7 ms  old/new  0.99x  identical: True  cost 1.05: ok\nrep 1 int sort, 16 threads             old   234.7 ms  new   199.3 ms  old/new  1.18x  identical: True  cost 1.05: ok\nrep 1 string group-by (101k out), 8T   old   212.2 ms  new   203.2 ms  old/new  1.04x  identical: True  cost 1.05: ok\nrep 1 int group-by (1000 out), 8T      old    79.1 ms  new    81.2 ms  old/new  0.97x  identical: True  cost 1.05: ok\nrep 1: PASS\nrep 2 int sort full output, 8T         old   229.1 ms  new   172.8 ms  old/new  1.33x  identical: True  gain 1.25: ok\nrep 2 string sort full output, 8T      old   473.2 ms  new   403.5 ms  old/new  1.17x  identical: True  gain 1.05: ok\nrep 2 int sort, 1 thread               old   291.9 ms  new   297.8 ms  old/new  0.98x  identical: True  cost 1.05: ok\nrep 2 int sort, 16 threads             old   245.5 ms  new   188.4 ms  old/new  1.30x  identical: True  cost 1.05: ok\nrep 2 string group-by (101k out), 8T   old   201.1 ms  new   201.4 ms  old/new  1.00x  identical: True  cost 1.05: ok\nrep 2 int group-by (1000 out), 8T      old    79.3 ms  new    79.6 ms  old/new  1.00x  identical: True  cost 1.05: ok\nrep 2: PASS\nGATE parallel to_csv (int sort 8T >= 1.25x, string sort 8T >= 1.05x; int sort 1T/16T, group-bys 8T <= 1.05x slower; identical; both reps): PASS
+rep 1 int sort full output, 8T         old   221.8 ms  new   172.7 ms  old/new  1.28x  identical: True  gain 1.25: ok
+rep 1 string sort full output, 8T      old   457.3 ms  new   390.9 ms  old/new  1.17x  identical: True  gain 1.05: ok
+rep 1 int sort, 1 thread               old   295.7 ms  new   299.7 ms  old/new  0.99x  identical: True  cost 1.05: ok
+rep 1 int sort, 16 threads             old   234.7 ms  new   199.3 ms  old/new  1.18x  identical: True  cost 1.05: ok
+rep 1 string group-by (101k out), 8T   old   212.2 ms  new   203.2 ms  old/new  1.04x  identical: True  cost 1.05: ok
+rep 1 int group-by (1000 out), 8T      old    79.1 ms  new    81.2 ms  old/new  0.97x  identical: True  cost 1.05: ok
+rep 1: PASS
+rep 2 int sort full output, 8T         old   229.1 ms  new   172.8 ms  old/new  1.33x  identical: True  gain 1.25: ok
+rep 2 string sort full output, 8T      old   473.2 ms  new   403.5 ms  old/new  1.17x  identical: True  gain 1.05: ok
+rep 2 int sort, 1 thread               old   291.9 ms  new   297.8 ms  old/new  0.98x  identical: True  cost 1.05: ok
+rep 2 int sort, 16 threads             old   245.5 ms  new   188.4 ms  old/new  1.30x  identical: True  cost 1.05: ok
+rep 2 string group-by (101k out), 8T   old   201.1 ms  new   201.4 ms  old/new  1.00x  identical: True  cost 1.05: ok
+rep 2 int group-by (1000 out), 8T      old    79.3 ms  new    79.6 ms  old/new  1.00x  identical: True  cost 1.05: ok
+rep 2: PASS
+GATE parallel to_csv (int sort 8T >= 1.25x, string sort 8T >= 1.05x; int sort 1T/16T, group-bys 8T <= 1.05x slower; identical; both reps): PASS
 ```
 
 Test: the existing `csv_out_diff.py` (34 checks per seed) already runs at 1 and 16 threads on 4,000 rows, so the parallel path is exercised; `threads_parity.py` also covers it. Seeded bugs: parts joined in reverse order fails 14 `csv_out_diff` and 6 `threads_parity` checks; each range dropping its last row fails 14 and 6. Also passing in the run: clippy (default and parquet), 20 Rust tests, all other diff suites, FFI and capsule under heap checking, Wasm parity. A full fresh-export verification is recorded in STATUS.md once it finishes.
