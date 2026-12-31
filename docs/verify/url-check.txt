@@ -6,7 +6,7 @@
 04-aggregation 0/8 failing, 0 more GitHub-API rate-limited (403)
 05-correlation-stats 1/11 failing, 1 more GitHub-API rate-limited (403)
 06-simd 0/16 failing, 1 more GitHub-API rate-limited (403)
-07-gpu 1/17 failing, 0 more GitHub-API rate-limited (403)
+07-gpu 0/17 failing, 0 more GitHub-API rate-limited (403)  [cudf releases.atom timed out once, 200 on 3 of 3 retries]
 08-backends 0/21 failing, 0 more GitHub-API rate-limited (403)
 09-wasm-universal 0/6 failing, 0 more GitHub-API rate-limited (403)
 10-interop-ffi 0/25 failing, 0 more GitHub-API rate-limited (403)
@@ -24,4 +24,4 @@
 22-prior-art 0/23 failing, 1 more GitHub-API rate-limited (403)
 23-numerics-semantics 0/15 failing, 0 more GitHub-API rate-limited (403)
 24-security-licensing 0/26 failing, 0 more GitHub-API rate-limited (403)
-# totals: 403 unique URLs; 392 OK; 8 GitHub-API 403 (rate limit); 3 failing (2 are truncated-prefix extraction artifacts in reports 01 and 05, 1 is the cudf Atom feed, see retry result in the commit message)
+# totals: 403 unique URLs; 393 OK (including the cudf feed on retry); 8 GitHub-API 403 (rate limit); 2 failing, both truncated-prefix extraction artifacts (crates.io/api/v1/crates/ in report 05, raw.githubusercontent.com/ClickHouse/ClickBench/main/ in report 01)
