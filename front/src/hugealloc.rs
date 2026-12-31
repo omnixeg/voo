@@ -2,12 +2,56 @@
 // anonymous mapping marked MADV_HUGEPAGE, which makes first-touch page faults far cheaper; everything else uses the system allocator.
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 extern "C" {
     fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
     fn munmap(addr: *mut u8, len: usize) -> i32;
     fn madvise(addr: *mut u8, len: usize, advice: i32) -> i32;
     fn mremap(old: *mut u8, old_len: usize, new_len: usize, flags: i32, ...) -> *mut u8;
+    fn open(path: *const std::ffi::c_char, flags: i32, ...) -> i32;
+    fn read(fd: i32, buf: *mut std::ffi::c_void, n: usize) -> isize;
+    fn close(fd: i32) -> i32;
+    fn prctl(option: i32, a2: u64, a3: u64, a4: u64, a5: u64) -> i32;
+}
+
+// 0 = not probed yet, 1 = transparent huge pages usable, 2 = not usable (large allocations then use the system allocator).
+// The answer is probed once, before the first large allocation, and never changes, so alloc and dealloc always agree.
+static THP_MODE: AtomicU8 = AtomicU8::new(0);
+
+fn thp_usable() -> bool {
+    match THP_MODE.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => {
+            let ok = probe_thp();
+            THP_MODE.store(if ok { 1 } else { 2 }, Ordering::Relaxed);
+            ok
+        }
+    }
+}
+
+// Does not allocate. Unreadable settings count as "not usable".
+fn probe_thp() -> bool {
+    const PR_GET_THP_DISABLE: i32 = 42;
+    unsafe {
+        if prctl(PR_GET_THP_DISABLE, 0, 0, 0, 0) == 1 {
+            return false;
+        }
+        let fd = open(c"/sys/kernel/mm/transparent_hugepage/enabled".as_ptr(), 0);
+        if fd < 0 {
+            return false;
+        }
+        let mut buf = [0u8; 128];
+        let n = read(fd, buf.as_mut_ptr() as *mut std::ffi::c_void, buf.len());
+        close(fd);
+        n > 0 && parse_enabled(&buf[..n as usize])
+    }
+}
+
+// The sysfs file looks like "always [madvise] never"; the bracketed word is the active setting.
+pub fn parse_enabled(s: &[u8]) -> bool {
+    !s.windows(7).any(|w| w == b"[never]")
 }
 
 const HUGE: usize = 2 << 20;
@@ -21,7 +65,7 @@ const MAP_FAILED: usize = usize::MAX;
 pub struct HugeAlloc;
 
 fn is_large(l: &Layout) -> bool {
-    l.size() >= THRESHOLD && l.align() <= HUGE
+    l.size() >= THRESHOLD && l.align() <= HUGE && thp_usable()
 }
 
 fn span(size: usize) -> usize {
@@ -108,6 +152,14 @@ mod tests {
     }
     unsafe fn check(p: *mut u8, n: usize) -> bool {
         (0..n).all(|i| *p.add(i) == (i % 251) as u8)
+    }
+
+    #[test]
+    fn thp_setting_parser() {
+        assert!(parse_enabled(b"always [madvise] never\n"));
+        assert!(parse_enabled(b"[always] madvise never\n"));
+        assert!(!parse_enabled(b"always madvise [never]\n"));
+        assert!(!parse_enabled(b"always madvise [never]"));
     }
 
     #[test]

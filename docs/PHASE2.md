@@ -1184,3 +1184,33 @@ BAR (THP disabled per process via prctl: new binary <= 1.05x slower than old, id
 ```
 
 Reading: with THP unavailable the allocator is up to 1.10x slower than the system allocator (int sort at 1 and 8 threads), 1.05x on string group-by, and about neutral elsewhere; with THP on the same binary is 1.29x-1.92x faster. So the earlier statement that no case is slower holds only where THP can be used. Likely cause (untested): glibc reuses freed large blocks, while this allocator maps fresh zeroed memory for every large allocation. The allocator was NOT changed. A candidate fix, not yet tried and needing its own gate: use the system allocator when THP is unavailable (check once at startup, without allocating). Figures are from one run, with 10-20% noise on this machine.
+
+
+## Huge-page allocator falls back to the system allocator when THP is unusable: gate passed, kept
+
+Fix for the cost found above. `hugealloc.rs` now probes once, before the first large allocation and without allocating, whether transparent huge pages are usable (`prctl(PR_GET_THP_DISABLE)` and the active word in `/sys/kernel/mm/transparent_hugepage/enabled`; unreadable counts as unusable). If not, large allocations use the system allocator. The answer never changes after the probe, so alloc and dealloc agree. The sysfs parser is covered by a unit test (the Rust test count in `front` is now 24); a seeded bug that ignores `[never]` makes it fail.
+
+Gate, fixed before the run (five queries, 1M rows, medians of 9 interleaved runs, THP disabled per process with `prctl` as before, two repetitions both had to pass): THP off: new at most 1.05x slower than the old binary (before the allocator); THP on: new at least 1.20x faster than the old binary; outputs identical. Result: **PASS** on both repetitions, and a third repetition on the final signature-fixed code also passed (worst THP-off case 1.00x, THP-on gains 1.46x-2.08x). Run output (copied from `/tmp/voo-verify/thp2_summary.txt` and `thp3_summary.txt`, not saved in the repo; repetitions 1 and 2 first, then 3):
+
+```
+int sort 1T          old(THP off)   320.3 | new(THP off)   306.3 new/old  0.96 | new(THP on)   177.7 old/new(THP on)  1.80x | identical: True | ok
+int sort 8T          old(THP off)   279.1 | new(THP off)   277.5 new/old  0.99 | new(THP on)   116.3 old/new(THP on)  2.40x | identical: True | ok
+load k,g 8T          old(THP off)   155.1 | new(THP off)   138.8 new/old  0.90 | new(THP on)    87.2 old/new(THP on)  1.78x | identical: True | ok
+string group-by 1T   old(THP off)   535.8 | new(THP off)   549.2 new/old  1.02 | new(THP on)   361.1 old/new(THP on)  1.48x | identical: True | ok
+string sort 8T       old(THP off)   470.3 | new(THP off)   483.3 new/old  1.03 | new(THP on)   354.3 old/new(THP on)  1.33x | identical: True | ok
+GATE (THP off: new <= 1.05x slower than old; THP on: new >= 1.20x faster than old; identical; THP disabled per process via prctl: new binary <= 1.05x slower than old, identical outputs): PASS
+int sort 1T          old(THP off)   254.9 | new(THP off)   242.5 new/old  0.95 | new(THP on)   137.1 old/new(THP on)  1.86x | identical: True | ok
+int sort 8T          old(THP off)   167.2 | new(THP off)   167.9 new/old  1.00 | new(THP on)    73.9 old/new(THP on)  2.26x | identical: True | ok
+load k,g 8T          old(THP off)    71.9 | new(THP off)    74.0 new/old  1.03 | new(THP on)    49.4 old/new(THP on)  1.46x | identical: True | ok
+string group-by 1T   old(THP off)   471.9 | new(THP off)   484.8 new/old  1.03 | new(THP on)   313.0 old/new(THP on)  1.51x | identical: True | ok
+string sort 8T       old(THP off)   463.6 | new(THP off)   466.5 new/old  1.01 | new(THP on)   365.2 old/new(THP on)  1.27x | identical: True | ok
+GATE (THP off: new <= 1.05x slower than old; THP on: new >= 1.20x faster than old; identical; THP disabled per process via prctl: new binary <= 1.05x slower than old, identical outputs): PASS
+int sort 1T          old(THP off)   263.6 | new(THP off)   263.8 new/old  1.00 | new(THP on)   138.0 old/new(THP on)  1.91x | identical: True | ok
+int sort 8T          old(THP off)   170.0 | new(THP off)   170.2 new/old  1.00 | new(THP on)    81.6 old/new(THP on)  2.08x | identical: True | ok
+load k,g 8T          old(THP off)    79.0 | new(THP off)    78.1 new/old  0.99 | new(THP on)    54.2 old/new(THP on)  1.46x | identical: True | ok
+string group-by 1T   old(THP off)   506.7 | new(THP off)   501.5 new/old  0.99 | new(THP on)   318.0 old/new(THP on)  1.59x | identical: True | ok
+string sort 8T       old(THP off)   476.7 | new(THP off)   462.2 new/old  0.97 | new(THP on)   321.8 old/new(THP on)  1.48x | identical: True | ok
+GATE (THP off: new <= 1.05x slower than old; THP on: new >= 1.20x faster than old; identical; THP disabled per process via prctl: new binary <= 1.05x slower than old, identical outputs): PASS
+```
+
+Honesty notes: repetitions 1 and 2 ran code that differed from the committed code only in extern signatures and a C-string literal (done to satisfy clippy; repetition 3 covers the signature change; the final `c"..."` literal change was checked with clippy, 24 Rust tests and four suites but not re-timed). THP was disabled per process with `prctl`, not by the system setting, so the sysfs branch of the probe was only unit-tested, not exercised end to end. The 2 MiB alignment path is still untested here. Wasm and non-Linux builds do not use the allocator.
