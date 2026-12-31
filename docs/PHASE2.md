@@ -708,3 +708,11 @@ Reading: key coding is the largest piece inside `aggregate`, and it is the stage
 Question: would a faster CSV parser speed up the load? A throwaway prototype outside the repo (1M rows, 3 columns, one i64 column with 2% empty fields, 1 thread, medians of 11 interleaved runs) compared the current style (`lines()`, a per-line quote check, `split(',')`, `trim`, `str::parse`) with a single byte pass and a hand-written integer parser that falls back to `str::parse` on anything unusual. Bar, fixed before the run: at least 1.30x faster with identical sums and null counts.
 
 Result: **bar missed, nothing built.** Sums and null counts were identical (sum 228120740, 20116 nulls). Current style 44.4 ms, fast single pass 51.3 ms, ratio 0.87x, so the hand-written version was slower. I did not find out why. Also measured: the current parse of one integer column is about 44 ms of the roughly 102 ms single-column load (`limit(1)`); the rest of that time (file read, startup, and so on) was not split further. Figures were copied from run output, not saved in the repo; the prototype is not kept, and it did not handle quoted fields or multiple parsed columns.
+
+## Profile of `group(g) |> agg(count(), sum(k))` at 9845a07 (1000 i64 groups, 1M rows, 1 thread)
+
+Method: same as the string profile above (a throwaway export of HEAD outside the repo with stage timers on stderr; medians of 9 runs after one warm-up).
+
+Whole process 112.1 ms; loading both columns alone (`limit(1)`) 74.8 ms in the same session. Inside `aggregate` (35.2 ms in total): key coding 11.3 ms, group-id assignment 7.0 ms, counting sort into the flat index 13.6 ms, aggregation 3.3 ms. The remaining 76.9 ms of the process includes the load (about 75 ms).
+
+Reading: about two thirds of the integer group-by time is the CSV load, and `aggregate` is about a third. Even with `aggregate` at zero, the process would take about 77 ms, against about 82 ms for DuckDB on the same query in `bench/vs_duck.py` (a different data set from this profile, so the comparison is only indicative). The earlier parser prototype missed its bar, so no cheap target is identified for integer group-by. Figures were copied from run output, not saved in the repo.
