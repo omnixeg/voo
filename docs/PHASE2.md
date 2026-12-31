@@ -507,3 +507,25 @@ The Colab VM ran DuckDB 1.3.2 while the laptop comparison used 2.0.1, so the opp
 Outputs matched DuckDB in all eight runs.
 
 **Reading.** On the laptop voo is slower than DuckDB on sort with both versions (1.21x and 1.11x), while on the Colab VM it was faster (0.82x there). The sort gap is the smallest of the four queries locally and sits close to the 10 to 20% run-to-run noise, but it never fell below 1.00x locally. So the DuckDB version does not explain the difference between the two machines; the machine does. A 24-core laptop and a shared 2-core Xeon differ in cache, clock speed and memory bandwidth, and this check does not say which of those matters. The other three queries are 1.3x to 1.7x slower than DuckDB on the laptop with either version, and ratios are higher with 2.0.1 than with 1.3.2 on three of the four queries, where DuckDB 2.0.1 was faster. Single runs per cell; no general speed advantage over DuckDB is established.
+
+
+## Opt-in lazy validation for a filter over a CSV scan (2026-12-31)
+
+This answers the pushdown question measured earlier without deciding it: the default stays strict and the new behaviour is opt-in. With `VOO_LAZY_VALIDATE=1`, a `filter` directly over a CSV scan parses only the columns the filter reads, evaluates it, and then parses the other columns for the kept rows only. Field counts are still checked for every row. A malformed value in a column the filter does not read, in a row the filter rejects, no longer fails the load, so **this mode accepts some files the default rejects**. Any error found while parsing the kept rows falls back to the strict path, so those errors keep the strict message. Not applied to Parquet, to filters that read every column, or when a stage sits between the scan and the filter.
+
+**Tests.** `tests/lazy_diff.py` (43 checks per seed, seeds 1 and 7): eight query shapes on LF and CRLF files (blank lines, nulls, quoted commas and embedded newlines) must give output byte-identical to the strict path at 1 and 16 threads; a plain-Python oracle checks count and sums of the kept rows; and error cases: a bad value in a rejected row (strict fails, lazy loads and matches the oracle; also for a u64 column), in a kept row (identical strict error), in the filter column (same error), a wrong field count in a rejected row (still an error), a file where every row is rejected, and blank lines plus a bad value in a rejected row. Three seeded bugs were caught: kept rows selected one position late (13 failing checks), filter-column values not restricted to the kept rows (17), and blank lines counted as records. The last one showed 0 failures at first, because a wrong row count only makes the lazy path fall back to strict output, which is correct but slow; the blank-line case above was added for it and then failed 1 check. All other suites and 20 Rust tests pass; clippy is clean.
+
+**Speed.** 2,000,000 rows, 7 columns, the filter reads one column and the query sums six others, median of 9 runs with the three binaries interleaved, one laptop with ±10-20% noise. "old" is the binary from before this change. **Gate, fixed before the run:** at 1 thread and 1% of rows kept, lazy at least 1.5x faster than strict; every 1-thread default total at most 1.05x the old binary; outputs identical.
+
+| Threads | Rows kept | old (ms) | strict (ms) | lazy (ms) | strict / lazy | new default / old |
+|---|---|---|---|---|---|---|
+| 1 thread | 1% | 755.0 | 766.3 | 464.6 | 1.65x | 1.01x |
+| 1 thread | 50% | 900.0 | 919.1 | 1045.0 | 0.88x | 1.02x |
+| 1 thread | 100% | 1025.1 | 1046.5 | 1615.2 | 0.65x | 1.02x |
+| default | 1% | 391.6 | 400.9 | 253.8 | 1.58x | 1.02x |
+| default | 50% | 525.9 | 525.5 | 658.1 | 0.80x | 1.00x |
+| default | 100% | 655.7 | 659.1 | 1025.5 | 0.64x | 1.01x |
+
+**Result: gate passed** (1.65x at 1 thread, 1% kept). **Lazy mode is slower when many rows are kept** (the rows are scanned a second time and the file text is copied), so it only pays off for selective filters. Outputs were identical in every run. The default path is within noise of the old binary.
+
+**Limits.** One laptop, one table shape, strings not measured, the second pass is not parallel-tuned, and the Wasm build contains the code but it was not tested with the setting on.

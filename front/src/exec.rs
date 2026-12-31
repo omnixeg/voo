@@ -944,12 +944,144 @@ fn load_parquet(full: &Path, _cols: &[String]) -> Result<Table, String> {
     Err(format!("{}: Parquet input needs a build with `--features parquet`", full.display()))
 }
 
+fn filter_keep(expr: &Expr, t: &Table) -> Result<Vec<usize>, String> {
+    let n = t.rows();
+    let ranges = split_rows(n, threads_for(n.saturating_mul(16)));
+    let eval_range = |r: std::ops::Range<usize>| -> Result<Vec<usize>, String> {
+        if let Some(k) = filter_keep_vec(expr, t, &r) {
+            return Ok(k);
+        }
+        let mut keep = vec![];
+        for i in r {
+            match eval(expr, t, i)? {
+                V::B(true) => keep.push(i),
+                V::B(false) | V::Null => {}
+                _ => return Err("filter predicate is not bool".into()),
+            }
+        }
+        Ok(keep)
+    };
+    // Chunks are in row order, so the first Err found while concatenating is the one a single-threaded run would hit.
+    let parts: Vec<Result<Vec<usize>, String>> = if ranges.len() == 1 {
+        vec![eval_range(ranges[0].clone())]
+    } else {
+        std::thread::scope(|s| {
+            let hs: Vec<_> = ranges
+                .iter()
+                .map(|r| {
+                    let r = r.clone();
+                    let f = &eval_range;
+                    s.spawn(move || f(r))
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("filter thread panicked".to_string()))).collect()
+        })
+    };
+    let mut keep = Vec::new();
+    for p in parts {
+        keep.extend(p?);
+    }
+    Ok(keep)
+}
+
+// Opt-in (VOO_LAZY_VALIDATE=1): for a filter directly over a CSV scan, parse only the filter's columns first, evaluate it,
+// then parse the remaining columns for the kept rows only. Values in the other columns of rejected rows are never parsed, so a
+// malformed value there no longer fails the load. Field counts are still checked for every row. Any error in the second step
+// falls back to the strict path, so its message is the strict one.
+fn lazy_filter(input: &Plan, expr: &Expr, base: &Path) -> Option<Result<Table, String>> {
+    std::env::var_os("VOO_LAZY_VALIDATE")?;
+    let Plan::Scan { path, cols, .. } = input else { return None };
+    if path.to_ascii_lowercase().ends_with(".parquet") {
+        return None;
+    }
+    let mut ids: HashSet<String> = HashSet::new();
+    idents(expr, &mut ids);
+    let (fc, rest): (Vec<String>, Vec<String>) = cols.iter().cloned().partition(|c| ids.contains(c.split(':').next().unwrap_or("")));
+    if fc.is_empty() || rest.is_empty() {
+        return None;
+    }
+    Some(lazy_filter_run(base, path, cols, &fc, &rest, expr))
+}
+
+fn lazy_filter_run(base: &Path, path: &str, cols: &[String], fc: &[String], rest: &[String], expr: &Expr) -> Result<Table, String> {
+    let strict = || -> Result<Table, String> {
+        let t = load(base, path, cols)?;
+        let keep = filter_keep(expr, &t)?;
+        Ok(t.take(&keep))
+    };
+    let full = if Path::new(path).is_absolute() { Path::new(path).to_path_buf() } else { base.join(path) };
+    let text = std::fs::read_to_string(&full).map_err(|e| format!("cannot read {}: {}", full.display(), e))?;
+    let tf = load_text(&text, &full, fc)?;
+    let keep = filter_keep(expr, &tf)?;
+    let hdr_end = text.find('\n').map_or(text.len(), |i| i + 1);
+    let body = &text[hdr_end..];
+    let mut sub = String::from(&text[..hdr_end]);
+    if !sub.ends_with('\n') {
+        sub.push('\n');
+    }
+    let (mut ord, mut ki) = (0usize, 0usize);
+    let mut emit = |rec: &str| -> bool {
+        if rec.is_empty() {
+            return true;
+        }
+        if keep[ki] == ord {
+            sub.push_str(rec);
+            sub.push('\n');
+            ki += 1;
+        }
+        ord += 1;
+        ki < keep.len()
+    };
+    if !keep.is_empty() {
+        if body.as_bytes().contains(&b'"') {
+            for (_, rec) in (Recs { t: body, pos: 0, line: 0 }) {
+                if !emit(rec) {
+                    break;
+                }
+            }
+        } else {
+            for line in body.lines() {
+                if !emit(line) {
+                    break;
+                }
+            }
+        }
+    }
+    let tr = match load_text(&sub, &full, rest) {
+        Ok(x) => x,
+        Err(_) => return strict(),
+    };
+    if tr.rows() != keep.len() {
+        return strict();
+    }
+    let (mut names, mut out_cols, mut valid) = (vec![], vec![], vec![]);
+    for c in cols {
+        let n = c.split(':').next().unwrap_or("");
+        if let Some(i) = tf.names.iter().position(|x| x == n) {
+            names.push(tf.names[i].clone());
+            out_cols.push(tf.cols[i].take(&keep));
+            valid.push(take_valid(&tf.valid[i], &keep));
+        } else if let Some(i) = tr.names.iter().position(|x| x == n) {
+            names.push(tr.names[i].clone());
+            out_cols.push(tr.cols[i].clone());
+            valid.push(tr.valid[i].clone());
+        } else {
+            return strict();
+        }
+    }
+    Ok(Table { names, cols: out_cols, valid })
+}
+
 fn load(base: &Path, path: &str, cols: &[String]) -> Result<Table, String> {
     let full = if Path::new(path).is_absolute() { Path::new(path).to_path_buf() } else { base.join(path) };
     if full.extension().is_some_and(|e| e.eq_ignore_ascii_case("parquet")) {
         return load_parquet(&full, cols);
     }
     let text = std::fs::read_to_string(&full).map_err(|e| format!("cannot read {}: {}", full.display(), e))?;
+    load_text(&text, &full, cols)
+}
+
+fn load_text(text: &str, full: &Path, cols: &[String]) -> Result<Table, String> {
     let hdr_end = text.find('\n').map_or(text.len(), |i| i + 1);
     let header = text.lines().next().ok_or_else(|| format!("{} is empty", full.display()))?;
     if header.contains('"') {
@@ -1555,43 +1687,11 @@ fn exec_plan(plan: &Plan, base: &Path) -> Result<Table, String> {
     match plan {
         Plan::Scan { path, cols, .. } => load(base, path, cols),
         Plan::Filter { input, expr, .. } => {
-            let t = exec_plan(input, base)?;
-            let n = t.rows();
-            let ranges = split_rows(n, threads_for(n.saturating_mul(16)));
-            let eval_range = |r: std::ops::Range<usize>| -> Result<Vec<usize>, String> {
-                if let Some(k) = filter_keep_vec(expr, &t, &r) {
-                    return Ok(k);
-                }
-                let mut keep = vec![];
-                for i in r {
-                    match eval(expr, &t, i)? {
-                        V::B(true) => keep.push(i),
-                        V::B(false) | V::Null => {}
-                        _ => return Err("filter predicate is not bool".into()),
-                    }
-                }
-                Ok(keep)
-            };
-            // Chunks are in row order, so the first Err found while concatenating is the one a single-threaded run would hit.
-            let parts: Vec<Result<Vec<usize>, String>> = if ranges.len() == 1 {
-                vec![eval_range(ranges[0].clone())]
-            } else {
-                std::thread::scope(|s| {
-                    let hs: Vec<_> = ranges
-                        .iter()
-                        .map(|r| {
-                            let r = r.clone();
-                            let f = &eval_range;
-                            s.spawn(move || f(r))
-                        })
-                        .collect();
-                    hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("filter thread panicked".to_string()))).collect()
-                })
-            };
-            let mut keep = Vec::new();
-            for p in parts {
-                keep.extend(p?);
+            if let Some(r) = lazy_filter(input, expr, base) {
+                return r;
             }
+            let t = exec_plan(input, base)?;
+            let keep = filter_keep(expr, &t)?;
             Ok(t.take(&keep))
         }
         Plan::Mutate { input, cols } => {
