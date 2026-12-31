@@ -665,3 +665,17 @@ Gate, fixed before the run (1 thread, 1M rows, medians of 9 interleaved runs, tw
 Outputs were identical in every case. The figures were copied from run output (`/tmp/voo-verify/ar_summary.txt`), not saved in the repo. These are voo-against-voo ratios; the DuckDB gap was not re-measured after this change.
 
 Test: `front/tests/arena_diff.py` (43 checks per seed) uses a 300k-row file so the parallel loader merges chunks, with empty, multibyte, 3,000-character and quoted multi-line strings, compares 9 queries at 1 and 16 threads with a pre-change binary, and checks Python oracles (group counts and sums, `sort(s, id)` byte order, round-trip of strings in row order). Seeded bugs: merged chunks keeping unshifted offsets fails 19 checks; gather dropping the last row fails 30. Also passing in the run: clippy (default and parquet), 20 Rust tests, `move_diff`, `select_diff`, `csv_out_diff`, and the other suites listed in STATUS.md, plus FFI and capsule under glibc heap checking and Wasm parity. A full fresh-export verification is recorded in STATUS.md.
+
+## Re-measurement against DuckDB at eb230e1 (after the `StrVec` change)
+
+Same script and settings as the c3b332b re-measurement above (`bench/vs_duck.py`, 1M rows, 1 thread each, DuckDB 2.0.1 reading the CSV inside each timed query, full result written, medians of 7 interleaved runs), so the two tables are comparable. Outputs were identical in every case.
+
+| Query | voo (ms) | DuckDB (ms) | voo / DuckDB | at c3b332b |
+|---|---|---|---|---|
+| string group-by, 101k groups | 369.5 | 144.4 | 2.56x | 2.93x |
+| string sort | 756.7 | 625.2 | 1.21x | 1.50x |
+| string contains filter | 217.7 | 86.9 | 2.51x | 3.33x |
+| int group-by, 1000 groups | 156.2 | 82.2 | 1.90x | 1.89x |
+| int sort | 242.3 | 191.7 | 1.26x | 1.23x |
+
+voo is still slower than DuckDB on all five queries. The string queries moved closer (string sort the most); the integer ratios changed by 0.01x-0.03x, which is within the 10-20% run-to-run noise on this machine, so no integer regression is claimed. One run per build; the figures were copied from run output (`/tmp/voo-verify/vs_summary2.txt`), not saved in the repo.
