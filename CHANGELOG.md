@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes to Voo are recorded here, newest first. Format: Keep a Changelog. Voo is pre-release (0.0.1); there are no tagged releases yet. Speed figures are medians on one laptop (1M rows, 1 thread unless stated) and come from `docs/PHASE2.md`, which also records every experiment that was tried and reverted.
+
+## [Unreleased] - 2026-12-31
+
+### Added
+- `StrVec`: string columns stored as one byte buffer plus offsets instead of one `String` per value (string sort 1.35x, string group-by 1.22x, `contains` filter 1.29x-1.31x faster; integer paths unchanged).
+- Parallel merge of CSV chunks: each worker copies its chunk into a disjoint slice of the final column (8-thread load 1.13x-1.17x, string load 1.40x-1.46x faster).
+- Differential tests kept from this work: `select_diff`, `move_diff`, `strsort_diff`, `arena_diff`, `merge_diff`, `csv_out_diff`, `hash_diff` (several compare against a pre-change binary that is not kept in the repo; see `docs/STATUS.md`).
+- `bench/vs_duck.py` (voo against DuckDB on five queries, `BENCH_T` sets the thread count).
+
+### Changed
+- `select` moves columns out of the owned table instead of cloning them (string select 1.55x faster).
+- `filter` and a plain `limit` move string values instead of cloning them (1.12x-1.17x faster on strings).
+- A sort with one string key and no nulls compares strings directly (1.16x-1.17x faster).
+
+### Tried and reverted (details and numbers in `docs/PHASE2.md`)
+- Owned gather for sort and top-k, buffered `to_csv`, a custom string hasher (1.8x-1.9x slower than SipHash even in isolation), reserving column size before the chunk merge, a hand-written CSV integer parser prototype (not built).
+
+### Known gaps
+- Voo is slower than DuckDB 2.0.1 on all five benchmark queries: 1.2x-2.6x at 1 thread and 2.5x-4.1x at 4 and 8 threads, with identical outputs. No general speed advantage is established and "100x" is not supported by any measurement.
+- No `LICENSE` file yet; the license is the owner's decision.
+- No macOS or Windows Python wheel (needs a machine to build on).
+
+### Earlier work on this branch (before this file existed; commit-level history is in `git log`)
+- Pipe-first language front end (`voo check [--json] [--fix]`, `voo plan`, `voo run`) with typed diagnostics, vectorised expression evaluation, null handling, string functions, quoted CSV fields (including newlines), radix sort, top-k for `sort |> limit`, a parallel CSV loader, projection pushdown.
+- Optional Parquet input (`parquet`, `parquet-zstd`, `parquet-codecs` features), opt-in `VOO_LAZY_VALIDATE` and `VOO_PQ_SKIP`.
+- Arrow C stream export and PyCapsule, Python wheel (host and manylinux_2_28), Wasm command build and a WIT component.
