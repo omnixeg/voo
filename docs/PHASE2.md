@@ -528,4 +528,4 @@ This answers the pushdown question measured earlier without deciding it: the def
 
 **Result: gate passed** (1.65x at 1 thread, 1% kept). **Lazy mode is slower when many rows are kept** (the rows are scanned a second time and the file text is copied), so it only pays off for selective filters. Outputs were identical in every run. The default path is within noise of the old binary.
 
-**Limits.** One laptop, one table shape, strings not measured, the second pass is not parallel-tuned, and the Wasm build contains the code but it was not tested with the setting on.
+**Limits.** One laptop, one table shape, strings not measured, the second pass is not parallel-tuned, and the Wasm build was checked once with the setting on: `tests/wasm_lazy.py` (9 checks, under wasmtime with `--env`) gives Wasm output equal to native for a clean file, a file with a bad value in a rejected row and one with a bad value in a kept row, in strict and in lazy mode; the control (Wasm strict on the bad-rejected-row file) fails as it should. One query, 4,000 rows, one host.
