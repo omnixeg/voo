@@ -8,6 +8,7 @@ Branch `voo-phases-0-2` holds 50 local commits on top of `main` (7fcd008). Nothi
 | `docs/research/` | 24 research reports (6 sections each); checks in `docs/verify/` |
 | `docs/PLAN.md` | synthesis, roadmap, benchmark plan, six owner decisions |
 | `bench/phase0/` | Phase 0 kernels (native and wasm) vs DuckDB and Polars; `reproduce.sh` |
+| `docs/WEB.md` | What exists and what does not for web apps and AI agents (measured facts; no browser build yet) |
 | `front/` | pipe-first front end, executor, Arrow export, wasm builds, Python wheel; `front/README.md` |
 | `docs/PHASE0.md`, `PHASE1.md`, `PHASE2.md` | measurements, tests and limits per phase |
 
