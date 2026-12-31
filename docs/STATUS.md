@@ -34,34 +34,4 @@ All of the following passed on a fresh `git archive` export of commit ac6007f (l
 4. Next build item: parallel grouping, Parquet, or a custom WIT interface.
 
 ## Commits on this branch
-- d4ded20 Bring PHASE1 limits and PHASE2 test totals up to date
-- b9459dd Fix wording of the pushdown description in the mutate section
-- 6379d1a Add mutate stage for computed columns, with DuckDB cross-checks and a validity-mask mutation check
-- e9190fb Fix prose ratios in the post-nulls speed section to match its table
-- f260184 Re-run speed comparison after nulls: no measurable cost; still no general advantage over DuckDB
-- 04b0a18 Arrow leak check: compare runs 40 and 70 after the allocator plateau; verified against a seeded leak
-- 9a4e97d Make the Arrow leak check robust: 30 runs, run 10 vs 30, 100 MB; verified against a seeded leak
-- 3fb7681 Add is_null and coalesce in expressions; fix projection pushdown for call arguments
-- cae41ce Add nulls: validity masks, three-valued filters, nulls-last sort, null group key, Arrow validity
-- d122a44 Add front README and runnable examples (every documented command was run)
-- 8a29914 Record reverted parallel aggregation (correct but no speedup); keep 16 aggregate parity checks
-- 5673687 Aggregation: flat group layout (1M-group count 1.34x faster, others unchanged within noise)
-- 6b4ab50 Fix prose ratios in the speed re-run section to match the table
-- ab973f9 Re-run voo vs DuckDB speed comparison on the parallel loader and filter
-- 85d9017 Parallelise filter evaluation on native builds with parity tests
-- ba1e2ef Correct URL check totals: cudf feed OK on retry, 2 failing (both extraction artifacts)
-- d268674 Regenerate URL check from current reports: 391 of 403 OK, 8 GitHub API rate limits, 3 failing (2 extraction artifacts)
-- 9e01dd8 Regenerate per-report URL check output (previous file was empty)
-- dafa043 Track per-report URL check output
-- b1308c5 Ignore research and verification worker logs
-- ac97c51 Package the Python wrapper as a wheel with the bundled library, with an installed-wheel test
-- e679ba4 Record where the wasip2 slowdown is (file read path, not startup)
-- 486fe0a Record wasm32-wasip2 component build, parity and speed
-- 239e659 Phase 0: fix two clippy warnings in radix passes
-- 9c8c0d8 Phase 0: test radix digit widths 10-16 bits; 11-bit remains best, sort gate still fails
-- dd0552c Record unquoted-path cost of quoted CSV support
-- 7b3c613 Support quoted CSV fields (no embedded newlines) with cross-checks
-- ae4873f Untrack scratch artifacts and bytecode
-- 1b4ce46 Phases 1-2: pipe-first front end, executor, Arrow C stream export, wasm build
-- 759a53e Phase 0: native and wasm kernels benchmarked against DuckDB and Polars
-- d215d3a Add 24 research reports, synthesis plan and verification
+Run `git log --oneline main..HEAD` for the current list. It is not copied here because each commit that updated this file would make the copy stale.
