@@ -61,6 +61,13 @@ impl Col {
             Col::Bool(v) => Col::Bool(idx.iter().map(|&i| v[i]).collect()),
         }
     }
+    // Gather for an index list with no repeats: strings are moved out of the owned column instead of cloned.
+    fn take_unique(self, idx: &[usize]) -> Col {
+        match self {
+            Col::Str(mut v) => Col::Str(idx.iter().map(|&i| std::mem::take(&mut v[i])).collect()),
+            other => other.take(idx),
+        }
+    }
     fn fmt(&self, i: usize) -> String {
         each!(self, v => v[i].to_string())
     }
@@ -101,6 +108,11 @@ impl Table {
     }
     fn idx(&self, n: &str) -> Result<usize, String> {
         self.names.iter().position(|x| x == n).ok_or_else(|| format!("no column `{}`", n))
+    }
+    fn take_unique(self, idx: &[usize]) -> Table {
+        let valid: Vec<_> = self.valid.iter().map(|v| take_valid(v, idx)).collect();
+        let cols = self.cols.into_iter().map(|c| c.take_unique(idx)).collect();
+        Table { names: self.names, cols, valid }
     }
     fn take(&self, idx: &[usize]) -> Table {
         Table { names: self.names.clone(), cols: self.cols.iter().map(|c| c.take(idx)).collect(), valid: self.valid.iter().map(|v| take_valid(v, idx)).collect() }
@@ -1718,7 +1730,7 @@ fn exec_plan(plan: &Plan, base: &Path) -> Result<Table, String> {
             }
             let t = exec_plan(input, base)?;
             let keep = filter_keep(expr, &t)?;
-            Ok(t.take(&keep))
+            Ok(t.take_unique(&keep))
         }
         Plan::Mutate { input, cols } => {
             let mut t = exec_plan(input, base)?;
@@ -1753,7 +1765,7 @@ fn exec_plan(plan: &Plan, base: &Path) -> Result<Table, String> {
             }
             let t = exec_plan(input, base)?;
             let m = (*n as usize).min(t.rows());
-            Ok(t.take(&(0..m).collect::<Vec<_>>()))
+            Ok(t.take_unique(&(0..m).collect::<Vec<_>>()))
         }
         Plan::Select { input, cols } => {
             let mut t = exec_plan(input, base)?;

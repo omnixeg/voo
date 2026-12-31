@@ -603,3 +603,11 @@ Gate, fixed before the run (1 thread, 1M rows, medians of 9 interleaved runs): s
 The code change was reverted. The filter and limit gains were not part of the gate, so they are not claimed; a retry would need its own gate for those paths and a repeat run.
 
 Test kept: `front/tests/move_diff.py` (20 queries at 1 and 16 threads against the pre-change binary, plus 3 plain-Python oracle checks; 43 checks per seed). Its first version spelled descending sorts wrongly and silently tested only ascending sorts; fixed to `sort(s, desc: true)`. Seeded bugs against the experimental code were caught (reversed string gather: 39 failures, validity not gathered: 35 failures) before the revert.
+
+## Owned gather (`take_unique`) retried for filter and plain limit only: gate passed, kept
+
+Retry of the reverted experiment above, with the scope narrowed before the run: only `filter` and a plain `limit` (no sort or top-k) move string columns out of the owned table instead of cloning them. Sort and top-k still use the cloning gather, because the string-sort gain had missed its gate.
+
+Gate, fixed before the run (1 thread, 1M rows, medians of 15 interleaved runs, two independent repetitions, both had to pass): string filter at least 1.08x faster; string limit(500000) at least 1.10x faster; int filter and int limit at most 1.05x slower; outputs identical. Result: **PASS** on both repetitions. Old/new: string filter 1.12x and 1.13x (393.6 -> 352.9 and 396.9 -> 352.4 ms), string limit(500000) 1.17x and 1.16x (322.0 -> 275.7 and 319.8 -> 274.6 ms), int filter 1.00x and 1.00x, int limit 1.00x and 1.00x, outputs identical. The figures were copied from run output (`/tmp/voo-verify/mv2_summary.txt`), not saved in the repo.
+
+Correctness: `move_diff.py` 43 checks at seeds 1 and 7 and `select_diff.py` pass; the other suites in the run pass. Seeded bugs: reversed string gather fails 24 checks, validity masks not gathered fails 15. A full fresh-export verification is recorded in STATUS.md.
