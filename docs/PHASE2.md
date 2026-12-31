@@ -1119,3 +1119,14 @@ Same script and settings as the earlier tables (`BENCH_T=<threads> python bench/
 | int sort | 125.0 / 166.2 | 0.75x | 54.5 / 54.9 | 0.99x |
 
 Cases where voo was faster than DuckDB (ratio below 1.0): string sort at 1T, int sort at 1T, int sort at 8T.
+
+## Group-by profile with the huge-page allocator (throwaway export of 54c3faa with stage timers; 1M rows, medians of 9 runs)
+
+| Query | Threads | Whole process | `run` | load + other | `aggregate` | key coding | group ids | counting sort | aggregation | `to_csv` |
+|---|---|---|---|---|---|---|---|---|---|---|
+| string group-by, 101k keys | 1 | 200.8 | 184.1 | 106.6 | 77.4 | 49.0 | 11.1 | 6.2 | 11.1 | 10.5 |
+| string group-by, 101k keys | 8 | 154.1 | 143.5 | 66.2 | 77.2 | 49.5 | 10.6 | 5.7 | 11.4 | 5.0 |
+| int group-by, 1000 groups | 1 | 90.6 | 87.3 | 73.9 | 13.4 | 1.1 | 6.6 | 3.2 | 2.4 | 0.1 |
+| int group-by, 1000 groups | 8 | 51.6 | 47.3 | 34.1 | 13.2 | 1.1 | 6.5 | 3.1 | 2.5 | 0.8 |
+
+Times in ms. Reading: for string group-by, key coding (the string hash map) is about 49 ms and does not scale with threads; it is the largest single stage after load. Int group-by is mostly load. Figures were copied from run output, not saved in the repo.
