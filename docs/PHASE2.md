@@ -1104,3 +1104,18 @@ GATE huge-page allocator (gains: int sort 1T/8T, load 8T >= 1.10x, string group-
 ```
 
 Tests: three Rust unit tests in `hugealloc.rs` (alignment and zeroing of a large allocation, contents kept across realloc paths that cross the 4 MiB threshold in both directions, small allocations and a 64 KiB alignment); the Rust test count in `front` is now 23. Seeded bugs: a realloc copy path that copies nothing is caught (2 of 3 tests fail). Skipping the 2 MiB alignment is NOT caught (all 3 pass), probably because the kernel already returns 2 MiB-aligned addresses for large mappings here, so alignment handling is untested on this machine. The existing diff suites (all passed with the allocator), FFI under heap checking and Wasm parity also ran. A full fresh-export verification is recorded in STATUS.md once it finishes.
+
+
+## DuckDB comparison at 1 and 8 threads after the huge-page allocator (laptop, 24 cores; `front/` identical to a58bfe3)
+
+Same script and settings as the earlier tables (`BENCH_T=<threads> python bench/vs_duck.py`), 1M rows, DuckDB 2.0.1 reading the CSV inside each timed query, both tools writing the full result to a file, medians of 7 interleaved runs, outputs identical in all ten cases. One run per setting; figures copied from run output (`/tmp/voo-verify/vse_summary.txt`), not saved in the repo. Run-to-run noise on this machine is 10-20%. Transparent huge pages were set to `madvise` on this machine; on a host with another setting the voo times may differ.
+
+| Query | 1 thread: voo / DuckDB (ms) | ratio | 8 threads: voo / DuckDB (ms) | ratio |
+|---|---|---|---|---|
+| string group-by (101k groups) | 207.7 / 114.2 | 1.82x | 156.7 / 63.5 | 2.47x |
+| string sort | 447.5 / 497.4 | 0.90x | 225.9 / 171.1 | 1.32x |
+| string contains filter | 123.5 / 76.0 | 1.62x | 55.8 / 32.9 | 1.69x |
+| int group-by (1000 groups) | 96.7 / 73.2 | 1.32x | 51.1 / 33.8 | 1.51x |
+| int sort | 125.0 / 166.2 | 0.75x | 54.5 / 54.9 | 0.99x |
+
+Cases where voo was faster than DuckDB (ratio below 1.0): string sort at 1T, int sort at 1T, int sort at 8T.
