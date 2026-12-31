@@ -1120,7 +1120,7 @@ fn lazy_filter_run(base: &Path, path: &str, cols: &[String], fc: &[String], rest
         Ok(t.take(&keep))
     };
     let full = if Path::new(path).is_absolute() { Path::new(path).to_path_buf() } else { base.join(path) };
-    let text = std::fs::read_to_string(&full).map_err(|e| format!("cannot read {}: {}", full.display(), e))?;
+    let text = read_text(&full)?;
     let tf = load_text(&text, &full, fc)?;
     let keep = filter_keep(expr, &tf)?;
     let hdr_end = text.find('\n').map_or(text.len(), |i| i + 1);
@@ -1182,12 +1182,74 @@ fn lazy_filter_run(base: &Path, path: &str, cols: &[String], fc: &[String], rest
     Ok(Table { names, cols: out_cols, valid })
 }
 
+// Reads a text file. Large files on Unix are read by several threads (each pread()s its own slice of one buffer) and validated
+// as UTF-8 piece by piece at newline boundaries: '\n' never occurs inside a multi-byte sequence, so the pieces are all valid
+// exactly when the whole buffer is. Any failure (including invalid UTF-8) falls back to read_to_string, so errors are unchanged.
+fn read_text(full: &Path) -> Result<String, String> {
+    #[cfg(unix)]
+    if let Some(s) = read_text_par(full) {
+        return Ok(s);
+    }
+    std::fs::read_to_string(full).map_err(|e| format!("cannot read {}: {}", full.display(), e))
+}
+
+#[cfg(unix)]
+fn read_text_par(full: &Path) -> Option<String> {
+    use std::os::unix::fs::FileExt;
+    let f = std::fs::File::open(full).ok()?;
+    let len = f.metadata().ok()?.len() as usize;
+    if len < (1 << 20) {
+        return None;
+    }
+    let n = threads_for(len);
+    if n <= 1 {
+        return None;
+    }
+    let mut b = vec![0u8; len];
+    let step = len.div_ceil(n);
+    let read_ok = std::thread::scope(|s| {
+        let hs: Vec<_> = b
+            .chunks_mut(step)
+            .enumerate()
+            .map(|(k, ch)| {
+                let f = &f;
+                s.spawn(move || f.read_exact_at(ch, (k * step) as u64).is_ok())
+            })
+            .collect();
+        hs.into_iter().all(|h| h.join().unwrap_or(false))
+    });
+    if !read_ok {
+        return None;
+    }
+    let mut cuts = vec![0usize];
+    for i in 1..n {
+        let start = (len / n * i).max(*cuts.last().unwrap());
+        if let Some(q) = b[start..].iter().position(|&c| c == b'\n') {
+            let c = start + q + 1;
+            if c > *cuts.last().unwrap() && c < len {
+                cuts.push(c);
+            }
+        }
+    }
+    cuts.push(len);
+    let pieces: Vec<&[u8]> = cuts.windows(2).map(|w| &b[w[0]..w[1]]).collect();
+    let valid = std::thread::scope(|s| {
+        let hs: Vec<_> = pieces.iter().map(|&sl| s.spawn(move || std::str::from_utf8(sl).is_ok())).collect();
+        hs.into_iter().all(|h| h.join().unwrap_or(false))
+    });
+    if !valid {
+        return None;
+    }
+    // SAFETY: every newline-delimited piece was validated, and the pieces cover the whole buffer.
+    Some(unsafe { String::from_utf8_unchecked(b) })
+}
+
 fn load(base: &Path, path: &str, cols: &[String]) -> Result<Table, String> {
     let full = if Path::new(path).is_absolute() { Path::new(path).to_path_buf() } else { base.join(path) };
     if full.extension().is_some_and(|e| e.eq_ignore_ascii_case("parquet")) {
         return load_parquet(&full, cols);
     }
-    let text = std::fs::read_to_string(&full).map_err(|e| format!("cannot read {}: {}", full.display(), e))?;
+    let text = read_text(&full)?;
     load_text(&text, &full, cols)
 }
 
