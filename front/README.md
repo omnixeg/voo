@@ -32,4 +32,4 @@ Stages: `filter sort limit select mutate group agg write` (`mutate(total: amount
 `cargo test`, plus the scripts in `tests/*.py` (they need a Python environment with duckdb, polars, pyarrow, numpy and pandas).
 
 ## Limits
-CSV only. An empty numeric or bool field is null (nulls sort last, aggregates ignore them); an empty string field stays an empty string. Quoted fields may contain newlines. Sort and grouping are single-threaded. No general speed advantage over DuckDB is established.
+CSV, or Parquet in a build with `--features parquet` (see below). An empty numeric or bool field is null (nulls sort last, aggregates ignore them); an empty string field stays an empty string. Quoted fields may contain newlines. Sort and grouping are single-threaded. No general speed advantage over DuckDB is established.

@@ -930,8 +930,25 @@ fn parse_chunk(text: &str, slot: &[Vec<usize>], specs: &[(String, String)], ncol
     Ok((builders, nulls))
 }
 
+#[cfg(feature = "parquet")]
+#[path = "pq.rs"]
+mod pq;
+
+#[cfg(feature = "parquet")]
+fn load_parquet(full: &Path, cols: &[String]) -> Result<Table, String> {
+    pq::load(full, cols)
+}
+
+#[cfg(not(feature = "parquet"))]
+fn load_parquet(full: &Path, _cols: &[String]) -> Result<Table, String> {
+    Err(format!("{}: Parquet input needs a build with `--features parquet`", full.display()))
+}
+
 fn load(base: &Path, path: &str, cols: &[String]) -> Result<Table, String> {
     let full = if Path::new(path).is_absolute() { Path::new(path).to_path_buf() } else { base.join(path) };
+    if full.extension().is_some_and(|e| e.eq_ignore_ascii_case("parquet")) {
+        return load_parquet(&full, cols);
+    }
     let text = std::fs::read_to_string(&full).map_err(|e| format!("cannot read {}: {}", full.display(), e))?;
     let hdr_end = text.find('\n').map_or(text.len(), |i| i + 1);
     let header = text.lines().next().ok_or_else(|| format!("{} is empty", full.display()))?;

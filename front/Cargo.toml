@@ -12,4 +12,11 @@ crate-type = ["rlib", "cdylib"]
 name = "voo"
 path = "src/main.rs"
 
+[features]
+parquet = ["dep:parquet", "dep:bytes"]
+
+[dependencies]
+parquet = { version = "60.3.0", default-features = false, features = ["snap"], optional = true }
+bytes = { version = "1", optional = true }
+
 [workspace]

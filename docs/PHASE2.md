@@ -159,7 +159,7 @@ Limits: expressions are evaluated row by row like `mutate` (see the cost above);
 ## Not done (so Phase 2 is NOT complete)
 - Packaging: a Linux x86_64 wheel exists (see above); no manylinux build, no macOS or Windows, not published, tested on Python 3.14 only.
 - Distribution timings cover sort and group-by on 7 distributions at 1e6 rows, one run configuration; no timings for other kernels or sizes.
-- Parquet or a native binary format; CSV only. Nulls exist only as empty numeric or bool CSV fields (see above).
+- A native binary format; input is CSV, or Parquet only in a build with `--features parquet` (see the Parquet section). Nulls exist only as empty numeric or bool CSV fields (see above).
 - A Wasm component with a custom WIT interface exposing the engine (a WASI command component exists, see above).
 - Sort and group-by: single numeric-key sorts use an 11-bit stable LSD radix over (key, row) pairs (not the Phase 0 kernel itself, which sorts bare u64 values); multi-key and string sorts use a comparison sort. Single-key group-by uses a hash map with a cheap hasher over per-group row-index vectors, not the Phase 0 open-addressing table, so aggregation is not streaming. Measured before projection pushdown, these two changes gave only a small speedup (sort query 705 to 663 ms).
 - Only the native CSV loader and filter are multithreaded; sort, grouping, aggregation and all Wasm builds are single-threaded (parallel aggregation was tried and gave no gain, see above). The only optimizer rule is projection pushdown (plus `sort |> limit` reordering n rows); no predicate pushdown, no fusion, no cost model.
@@ -240,3 +240,24 @@ Seven expression functions on `str` values: `len` (counts characters, not bytes)
 **Tests.** `tests/strfn.py` (46 checks) compares filters, group-by on computed keys and `sum(len(...))` with DuckDB at 1 and 16 threads, on data with accents, CJK, emoji, quotes, commas, empty and whitespace-only strings. Three fixtures were added (1 valid, 3 invalid, now 24 valid and 38 invalid). Three seeded bugs were caught: `len` counting bytes (10 failing checks), `starts_with` behaving like `ends_with` (4 failing checks), and a checker that accepts non-string arguments (fixture `i37` failed). All other suites and 20 Rust tests pass.
 
 **Not covered by the tests.** `upper` and `lower` use Rust's Unicode case mapping, and `trim` removes all Unicode whitespace. The DuckDB comparison only used strings whose results agree (the test strings contain no special-casing characters such as `ß`, and `trim` was tested on ASCII spaces only), so other inputs may differ from DuckDB.
+
+
+## Parquet input, optional feature (2026-12-31)
+
+A table whose path ends in `.parquet` is read by `front/src/pq.rs`, compiled only with `cargo build --features parquet`. The feature is off by default, so the default build keeps zero dependencies (`Cargo.lock` lists the optional packages, but they are not compiled). Without the feature, a `.parquet` path gives a clear error naming the flag. The `parquet` crate is used with default features off and only snappy: 40 extra locked packages.
+
+**Supported.** Flat top-level columns; declared type must match the file: ints (signed and unsigned annotations, range-checked into i64, u32, u64), float and double as f64, bool, UTF-8 strings. Nulls in numeric and bool columns become voo nulls. Uncompressed and snappy files. **Rejected with a message, never reinterpreted:** zstd and other codecs, nulls in string columns, list columns, timestamp, date and decimal annotations, out-of-range values, missing columns. The whole file is read into memory and decoded on one thread; there is no row-group skipping.
+
+**Tests.** `tests/parquet.py` (45 checks): nine queries give byte-identical output from the same data as CSV and as an 8-row-group Parquet file at 1 and 16 threads; aggregates and group-by match DuckDB; every supported physical and logical type (13 cases) round-trips; eight error cases give a message, no panic and the same output at 1 and 16 threads; the default build explains how to enable Parquet. Two seeded bugs were caught: reading only the first row group (15 failing checks) and reading UINT_32 as signed (5 failing checks). A Wasm build (wasip1) of the feature produced identical output to native on a 50,000-row, 6-row-group file under wasmtime (one query). Clippy is clean with and without the feature, and the 20 Rust tests pass in both.
+
+**Cost.** Release binary 1,081,072 bytes without the feature, 2,467,632 with it; Wasm 533,402 bytes without, 1,557,720 with.
+
+**Speed.** 1e6 rows, 7 columns, 80 MB CSV vs 46 MB snappy Parquet, `count` plus seven sums, 1 thread, median of 7 runs, one laptop with ±10-20% noise. Voo times include process start and output; the DuckDB time is an in-process query only, so it favours DuckDB.
+
+| Engine | Time (ms) |
+|---|---|
+| voo, CSV | 367.1 |
+| voo, Parquet | 221.3 |
+| DuckDB, Parquet (in-process) | 50.1 |
+
+Parquet is 1.66x faster than CSV in voo, and voo's Parquet read is 4.42x slower than DuckDB's. Outputs were identical between CSV and Parquet. No speed advantage over DuckDB is claimed.
