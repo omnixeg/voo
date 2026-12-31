@@ -1130,3 +1130,28 @@ Cases where voo was faster than DuckDB (ratio below 1.0): string sort at 1T, int
 | int group-by, 1000 groups | 8 | 51.6 | 47.3 | 34.1 | 13.2 | 1.1 | 6.5 | 3.1 | 2.5 | 0.8 |
 
 Times in ms. Reading: for string group-by, key coding (the string hash map) is about 49 ms and does not scale with threads; it is the largest single stage after load. Int group-by is mostly load. Figures were copied from run output, not saved in the repo.
+
+
+## Wyhash-style string hasher for group-by key coding: gate missed, reverted
+
+Profile that prompted it (see the group-by profile above): key coding is about 49 ms of the 77 ms inside `aggregate` for 101k string keys. Prototype first (throwaway program outside the repo, same arena layout, 1M rows, 1 thread, medians of 9 interleaved runs; figures copied from run output, not saved): a wyhash-style hasher (overlapping 4-byte loads for short keys, 16 bytes at a time for long ones, no tail copy) was 1.94x faster than SipHash on 101k mixed keys, 1.62x on 1,000 keys, 1.92x on 100k shared-prefix keys and 1.27x on 1M unique keys, with identical codes, against bars of 1.5x and at most 1.05x slower.
+
+Change tried: that hasher replaced SipHash in the string key-coding map of `aggregate` (output cannot change, the map still compares keys). Gate, fixed before the run (1M rows, 1 thread, medians of 9 interleaved runs, two repetitions, both had to pass): string group-by on 101k keys at least 1.08x faster; group-by on 100k shared-prefix keys, 1,000 keys, 1M unique keys and an int group-by at most 1.05x slower; outputs identical. Result: **FAIL** on both repetitions: the 101k-key group-by was 1.00x and 0.98x. The int group-by, which does not use the hasher, was 1.07x faster in both repetitions and the 1,000-key case 1.10x and 1.07x, so differences of that size are not attributable to the hash and look like noise or layout effects. Run output (copied from `/tmp/voo-verify/wy_summary.txt`, not saved in the repo):
+
+```
+rep 1 string group-by (101k keys)    old   256.8 ms  new   255.9 ms  old/new  1.00x  identical: True  gain 1.08: MISS
+rep 1 prefix-key group-by (100k)     old   233.0 ms  new   227.6 ms  old/new  1.02x  identical: True  cost 1.05: ok
+rep 1 string group-by (1000 keys)    old   155.1 ms  new   140.5 ms  old/new  1.10x  identical: True  cost 1.05: ok
+rep 1 string group-by (1M unique)    old   519.5 ms  new   509.4 ms  old/new  1.02x  identical: True  cost 1.05: ok
+rep 1 int group-by (1000 groups)     old   138.7 ms  new   129.8 ms  old/new  1.07x  identical: True  cost 1.05: ok
+rep 1: FAIL
+rep 2 string group-by (101k keys)    old   249.9 ms  new   255.9 ms  old/new  0.98x  identical: True  gain 1.08: MISS
+rep 2 prefix-key group-by (100k)     old   237.4 ms  new   228.1 ms  old/new  1.04x  identical: True  cost 1.05: ok
+rep 2 string group-by (1000 keys)    old   151.6 ms  new   142.2 ms  old/new  1.07x  identical: True  cost 1.05: ok
+rep 2 string group-by (1M unique)    old   537.3 ms  new   519.1 ms  old/new  1.04x  identical: True  cost 1.05: ok
+rep 2 int group-by (1000 groups)     old   142.3 ms  new   133.0 ms  old/new  1.07x  identical: True  cost 1.05: ok
+rep 2: FAIL
+GATE string hasher (101k-key group-by >= 1.08x; prefix, 1000-key, 1M-unique and int group-by <= 1.05x slower; identical; both reps): FAIL
+```
+
+The code change was reverted. Unexplained: why a hasher that saved about 20 ms in isolation saved nothing in the engine. Untested candidates: the engine's keys come from the column arena with different memory behaviour, the hash is not the cost in the real loop (the map's probing and cache misses may dominate), or the benchmark data here (a different CSV from the profile run) differs enough. Correctness side: `hash_diff.py` passed at seeds 1 and 7 (14 checks each) with the hasher, and a seeded address-dependent hash was caught (14 failures); all other suites in the run passed. This is the third string-hasher attempt that did not pay off in the engine.
