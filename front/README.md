@@ -33,3 +33,9 @@ Stages: `filter sort limit select mutate group agg write` (`mutate(total: amount
 
 ## Limits
 CSV, or Parquet in a build with `--features parquet` (see below). An empty numeric or bool field is null (nulls sort last, aggregates ignore them); an empty string field stays an empty string. Quoted fields may contain newlines. Sort and grouping are single-threaded. No general speed advantage over DuckDB is established.
+
+## Other builds
+- `cargo build --features parquet` reads `.parquet` tables (snappy or uncompressed); `--features parquet-zstd` also reads zstd (needs a C compiler, no Wasm build).
+- `wasm-component/` builds a Wasm component exporting `voo:engine/query@0.1.0` (`check`, `run`): `cargo build --release --target wasm32-wasip2` inside that directory.
+- `python/build_manylinux.sh` builds a `manylinux_2_28_x86_64` wheel in a Docker container.
+- Details, tests and limits: `docs/PHASE2.md`.
