@@ -852,3 +852,18 @@ rep 1 string sort, 8 threads         old   456.3 ms  new   271.5 ms  old/new  1.
 ```
 
 Test: `front/tests/sortpar_diff.py` (57 checks per seed) uses 100,003 rows with many tied keys, compares 9 queries at 2, 3, 5, 8 and 16 threads with a pre-change binary, and checks plain-Python stable-sort oracles (ascending, descending with row order kept on ties, two keys with nulls last) at 1, 3, 8 and 16 threads. Seeded bugs: an unstable merge (right run wins ties) and a wrong split between runs each fail 49 `sortpar_diff` checks, while `strsort_diff` and `psort_diff` report 0 failures for both, so stability of the parallel merge is covered only by `sortpar_diff`. Also passing in the run: clippy (default and parquet), 20 Rust tests, the other suites listed in the run, FFI under heap checking and Wasm parity. A full fresh-export verification is recorded in STATUS.md.
+
+
+## DuckDB comparison at 8 threads each after the parallel sort (laptop, 24 cores, at c71b2cd; `front/` identical to 69ba88a)
+
+Same script and settings as the 4 and 8 thread table above (`BENCH_T=8 python bench/vs_duck.py`), 1M rows, DuckDB 2.0.1 reading the CSV inside each timed query, medians of 7 interleaved runs, outputs identical in every case. One run; figures copied from run output (`/tmp/voo-verify/vs8_summary.txt`), not saved in the repo.
+
+| Query | voo / DuckDB (ms) | voo / DuckDB |
+|---|---|---|
+| string group-by (101k groups) | 196.1 / 58.2 | 3.37x |
+| string sort | 388.7 / 154.7 | 2.51x |
+| string contains filter | 75.1 / 33.5 | 2.24x |
+| int group-by (1000 groups) | 80.6 / 31.8 | 2.54x |
+| int sort | 165.1 / 51.5 | 3.20x |
+
+For comparison, before the parallel sort the 8-thread ratios were: string group-by 4.06x, string sort 3.90x, string contains filter 3.52x, int group-by 2.81x, int sort 3.14x.
