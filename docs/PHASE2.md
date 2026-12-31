@@ -211,3 +211,23 @@ A 1e6-row file where every 5th name contains a newline (new capability, no earli
 |---|---|
 | 1 thread | 253.2 |
 | default | 165.1 |
+
+
+## Predicate pushdown into the scan: measured, not built (2026-12-31)
+
+**Question.** How much could the scan save by parsing the other columns only for rows that pass a leading `filter`?
+
+**Method.** 99 MB CSV, 2,000,000 rows, 7 columns. Query A loads only the filter column (`filter(a >= K) |> agg(n: count())`). Query B has the same filter but also sums six other columns. Median of 7 runs, one laptop with ±10-20% noise. B minus A is an upper bound on what pushdown could save, because B also aggregates the extra columns for every row that survives.
+
+| Threads | Rows kept | A: filter column only (ms) | B: filter + 6 columns (ms) | B / A | B - A (ms) |
+|---|---|---|---|---|---|
+| 1 | 1% | 277.9 | 559.1 | 2.01x | 281.2 |
+| 1 | 50% | 332.0 | 695.9 | 2.10x | 363.9 |
+| 1 | 100% | 379.4 | 811.4 | 2.14x | 431.9 |
+| default | 1% | 120.6 | 301.3 | 2.50x | 180.7 |
+| default | 50% | 165.9 | 433.5 | 2.61x | 267.7 |
+| default | 100% | 213.2 | 544.6 | 2.55x | 331.4 |
+
+At 1% kept, the extra columns are parsed but almost nothing is aggregated, so B - A is close to pure parse cost for rejected rows: 281.2 ms of 559.1 ms at 1 thread (50%) and 180.7 ms of 301.3 ms at default threads (60%). At 100% kept the gap is work pushdown cannot remove.
+
+**Why it is not built.** Skipping the parse of rejected rows changes behaviour. Today `parse_chunk` fails the whole load if any value in any row is malformed. With pushdown, a malformed value in a row the filter rejects would no longer be reported, so some files that fail today would load. Keeping the old guarantee would mean parsing every value anyway, which removes the saving. The field-count check per row could stay. This is a semantics decision for the project owner (keep strict validation, or accept lazy validation of rejected rows, possibly behind an option); no code was changed.
