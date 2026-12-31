@@ -1,0 +1,3 @@
+# expect: E0205
+table t(a: i64, name: str) from "t.csv";
+t |> mutate(m: upper(name, name));

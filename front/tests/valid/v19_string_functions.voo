@@ -1,0 +1,2 @@
+table t(id: u64, name: str, a: i64) from "t.csv";
+t |> filter(contains(name, "ab") and len(name) > 2) |> mutate(u: upper(name), n: len(trim(name)), s: starts_with(name, "x") or ends_with(name, "z")) |> select(u, n, s);

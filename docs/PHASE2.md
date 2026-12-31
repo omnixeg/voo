@@ -231,3 +231,12 @@ A 1e6-row file where every 5th name contains a newline (new capability, no earli
 At 1% kept, the extra columns are parsed but almost nothing is aggregated, so B - A is close to pure parse cost for rejected rows: 281.2 ms of 559.1 ms at 1 thread (50%) and 180.7 ms of 301.3 ms at default threads (60%). At 100% kept the gap is work pushdown cannot remove.
 
 **Why it is not built.** Skipping the parse of rejected rows changes behaviour. Today `parse_chunk` fails the whole load if any value in any row is malformed. With pushdown, a malformed value in a row the filter rejects would no longer be reported, so some files that fail today would load. Keeping the old guarantee would mean parsing every value anyway, which removes the saving. The field-count check per row could stay. This is a semantics decision for the project owner (keep strict validation, or accept lazy validation of rejected rows, possibly behind an option); no code was changed.
+
+
+## String functions (2026-12-31)
+
+Seven expression functions on `str` values: `len` (counts characters, not bytes), `upper`, `lower`, `trim`, `contains`, `starts_with`, `ends_with`. A null argument gives null. The checker reports wrong argument counts or named arguments as E0205 and non-string arguments as E0206. They run in the row evaluator; the vectorised path falls back to it for strings. No performance claim is made.
+
+**Tests.** `tests/strfn.py` (46 checks) compares filters, group-by on computed keys and `sum(len(...))` with DuckDB at 1 and 16 threads, on data with accents, CJK, emoji, quotes, commas, empty and whitespace-only strings. Three fixtures were added (1 valid, 3 invalid, now 24 valid and 38 invalid). Three seeded bugs were caught: `len` counting bytes (10 failing checks), `starts_with` behaving like `ends_with` (4 failing checks), and a checker that accepts non-string arguments (fixture `i37` failed). All other suites and 20 Rust tests pass.
+
+**Not covered by the tests.** `upper` and `lower` use Rust's Unicode case mapping, and `trim` removes all Unicode whitespace. The DuckDB comparison only used strings whose results agree (the test strings contain no special-casing characters such as `ß`, and `trim` was tested on ASCII spaces only), so other inputs may differ from DuckDB.

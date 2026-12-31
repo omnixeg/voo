@@ -144,8 +144,26 @@ fn type_expr(e: &Expr, schema: &Schema, diags: &mut Vec<Diag>) -> Ty {
                     Ty::Unknown
                 }
             }
+            "len" | "upper" | "lower" | "trim" | "contains" | "starts_with" | "ends_with" => {
+                let (want, ret) = match name.as_str() {
+                    "len" => (1, Ty::I64),
+                    "upper" | "lower" | "trim" => (1, Ty::Str),
+                    _ => (2, Ty::Bool),
+                };
+                if args.len() != want || args.iter().any(|a| a.name.is_some()) {
+                    diags.push(Diag::new("E0205", format!("`{}` takes {} unnamed string value(s), found {} argument(s)", name, want, args.len()), e.span));
+                    return ret;
+                }
+                for a in args {
+                    let t = type_expr(&a.value, schema, diags);
+                    if t != Ty::Str && t != Ty::Unknown {
+                        diags.push(Diag::new("E0206", format!("`{}` needs str arguments, found {}", name, t.name()), a.value.span));
+                    }
+                }
+                ret
+            }
             _ => {
-                diags.push(Diag::new("E0204", format!("function `{}` cannot be used inside an expression", name), *name_span).note("functions are pipeline stages; chain them with `|>`; inside expressions only `is_null` and `coalesce` exist"));
+                diags.push(Diag::new("E0204", format!("function `{}` cannot be used inside an expression", name), *name_span).note("functions are pipeline stages; chain them with `|>`; inside expressions only `is_null`, `coalesce`, `len`, `upper`, `lower`, `trim`, `contains`, `starts_with` and `ends_with` exist"));
                 Ty::Unknown
             }
         },

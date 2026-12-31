@@ -637,6 +637,25 @@ fn eval(e: &Expr, t: &Table, i: usize) -> Result<V, String> {
                 V::Null => eval(&args[1].value, t, i),
                 v => Ok(v),
             },
+            ("len" | "upper" | "lower" | "trim", 1) => match eval(&args[0].value, t, i)? {
+                V::Null => Ok(V::Null),
+                V::S(s) => Ok(match name.as_str() {
+                    "len" => V::I(s.chars().count() as i64),
+                    "upper" => V::S(s.to_uppercase()),
+                    "lower" => V::S(s.to_lowercase()),
+                    _ => V::S(s.trim().to_string()),
+                }),
+                _ => Err("expected a string argument".into()),
+            },
+            ("contains" | "starts_with" | "ends_with", 2) => match (eval(&args[0].value, t, i)?, eval(&args[1].value, t, i)?) {
+                (V::Null, _) | (_, V::Null) => Ok(V::Null),
+                (V::S(x), V::S(y)) => Ok(V::B(match name.as_str() {
+                    "contains" => x.contains(y.as_str()),
+                    "starts_with" => x.starts_with(y.as_str()),
+                    _ => x.ends_with(y.as_str()),
+                })),
+                _ => Err("expected string arguments".into()),
+            },
             _ => Err(format!("function `{}` is not executable in an expression", name)),
         },
         _ => Err("expression kind not executable".into()),
