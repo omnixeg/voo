@@ -1071,3 +1071,36 @@ Same script and settings as the earlier tables (`BENCH_T=<threads> python bench/
 | int sort | 188.2 / 164.1 | 1.15x | 97.0 / 53.9 | 1.80x |
 
 voo is slower than DuckDB on every query in both settings.
+
+
+## Huge-page allocator for large buffers (Linux, `voo` binary only): gate passed, kept
+
+Finding that led here: first-touch page faults on freshly allocated memory were the cost behind the chunk merge, the radix buffers and the group-by buffers. A first prototype of the fix was invalid (the compiler removed the allocate/touch/free, so the 4 KiB variants printed 0.0 ms) and was redone with `mmap` and `black_box`: 64 MB mmap + touch + munmap took 85.1 ms with 4 KiB pages and 5.7 ms with `MADV_HUGEPAGE` (14.86x, identical checksums, 65,536 kB of AnonHugePages seen), against a bar of 2x set beforehand (figures copied from run output, not saved).
+
+Change: `front/src/hugealloc.rs` is a `GlobalAlloc` registered only in the `voo` binary (`main.rs`), on Linux x86_64 and aarch64. Allocations of 4 MiB or more get their own 2 MiB-aligned anonymous mapping marked `MADV_HUGEPAGE` (grown or shrunk with `mremap` when possible); everything smaller, other platforms and Wasm use the system allocator. The Python library and the Arrow FFI build do not use it. Caveat: this machine has `/sys/kernel/mm/transparent_hugepage/enabled` set to `madvise`; behaviour with `never` (the allocator should then act like a plain mmap) was NOT tested, and the gains below may be smaller or absent on hosts with other THP settings.
+
+Gate, fixed before the run (1M rows, medians of 9 interleaved runs, two repetitions, both had to pass): int sort at 1 and 8 threads and 8-thread load of `k,g` at least 1.10x faster; string group-by at 1 thread at least 1.05x; string sort at 8 threads, int group-by, filter and load of `s` at most 1.05x slower; peak RSS at most 1.30x the old binary's for int sort and the 8-thread load; outputs identical. Result: **PASS** on both repetitions, far above the gates, with peak RSS unchanged (ratio 1.00). Run output (copied from `/tmp/voo-verify/ha_summary.txt`, not saved in the repo):
+
+```
+rep 1 int sort 1T          old   214.4 ms  new   130.4 ms  old/new  1.64x  peak RSS new/old 1.00 (gated)  identical: True  gain 1.1: ok
+rep 1 int sort 8T          old   123.1 ms  new    58.1 ms  old/new  2.12x  peak RSS new/old 1.00  identical: True  gain 1.1: ok
+rep 1 load k,g 8T          old    51.1 ms  new    39.9 ms  old/new  1.28x  peak RSS new/old 1.00 (gated)  identical: True  gain 1.1: ok
+rep 1 string group-by 1T   old   359.3 ms  new   233.1 ms  old/new  1.54x  peak RSS new/old 1.00  identical: True  gain 1.05: ok
+rep 1 string sort 8T       old   290.3 ms  new   183.5 ms  old/new  1.58x  peak RSS new/old 1.00  identical: True  cost 1.05: ok
+rep 1 int group-by 1T      old   181.5 ms  new   124.3 ms  old/new  1.46x  peak RSS new/old 1.00  identical: True  cost 1.05: ok
+rep 1 filter 1T            old   183.0 ms  new   145.5 ms  old/new  1.26x  peak RSS new/old 1.00  identical: True  cost 1.05: ok
+rep 1 load s 1T            old   179.2 ms  new    98.5 ms  old/new  1.82x  peak RSS new/old 1.00  identical: True  cost 1.05: ok
+rep 1: PASS
+rep 2 int sort 1T          old   206.3 ms  new   123.1 ms  old/new  1.68x  peak RSS new/old 1.00 (gated)  identical: True  gain 1.1: ok
+rep 2 int sort 8T          old   118.2 ms  new    59.4 ms  old/new  1.99x  peak RSS new/old 1.00  identical: True  gain 1.1: ok
+rep 2 load k,g 8T          old    52.5 ms  new    39.3 ms  old/new  1.33x  peak RSS new/old 1.00 (gated)  identical: True  gain 1.1: ok
+rep 2 string group-by 1T   old   357.0 ms  new   232.8 ms  old/new  1.53x  peak RSS new/old 1.00  identical: True  gain 1.05: ok
+rep 2 string sort 8T       old   284.5 ms  new   183.4 ms  old/new  1.55x  peak RSS new/old 1.00  identical: True  cost 1.05: ok
+rep 2 int group-by 1T      old   179.4 ms  new   124.4 ms  old/new  1.44x  peak RSS new/old 1.00  identical: True  cost 1.05: ok
+rep 2 filter 1T            old   182.3 ms  new   143.4 ms  old/new  1.27x  peak RSS new/old 1.00  identical: True  cost 1.05: ok
+rep 2 load s 1T            old   177.6 ms  new   101.6 ms  old/new  1.75x  peak RSS new/old 1.00  identical: True  cost 1.05: ok
+rep 2: PASS
+GATE huge-page allocator (gains: int sort 1T/8T, load 8T >= 1.10x, string group-by 1T >= 1.05x; costs <= 1.05x slower; peak RSS <= 1.30x on gated cases; identical; both reps): PASS
+```
+
+Tests: three Rust unit tests in `hugealloc.rs` (alignment and zeroing of a large allocation, contents kept across realloc paths that cross the 4 MiB threshold in both directions, small allocations and a 64 KiB alignment); the Rust test count in `front` is now 23. Seeded bugs: a realloc copy path that copies nothing is caught (2 of 3 tests fail). Skipping the 2 MiB alignment is NOT caught (all 3 pass), probably because the kernel already returns 2 MiB-aligned addresses for large mappings here, so alignment handling is untested on this machine. The existing diff suites (all passed with the allocator), FFI under heap checking and Wasm parity also ran. A full fresh-export verification is recorded in STATUS.md once it finishes.

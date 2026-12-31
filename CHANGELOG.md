@@ -14,6 +14,7 @@ All notable changes to Voo are recorded here, newest first. Format: Keep a Chang
 - `bench/vs_duck.py` (voo against DuckDB on five queries, `BENCH_T` sets the thread count).
 
 ### Changed
+- The `voo` binary on Linux uses a huge-page allocator for buffers of 4 MiB or more (`MADV_HUGEPAGE`): 1M-row int sort 1.64x-1.68x faster at 1 thread and 1.99x-2.12x at 8 threads, 8-thread load 1.28x-1.33x, string group-by 1.53x-1.54x, no case slower, peak memory unchanged. Measured only with THP set to `madvise`; the alignment path is untested.
 - Integer sorts whose keys span less than 2^32 use 8-byte (key, row) pairs and only the radix passes the span needs: int sort 1.11x-1.12x faster at 1 thread; wider keys use the old path.
 - CSV output is formatted by several threads, one row range each, and joined in order: 8-thread int sort with full output 1.28x-1.33x, string sort 1.17x faster; 1-thread output unchanged.
 - Large CSV files (1 MiB or more, more than one thread, Unix) are read and UTF-8 validated by several threads, with a serial fallback on any failure: 8-thread load 1.24x-1.25x, string load 1.22x-1.23x faster; 1-thread load unchanged.

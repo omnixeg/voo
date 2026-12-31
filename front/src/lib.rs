@@ -21,3 +21,6 @@ pub fn analyze(src: &str) -> Output {
     diags.sort_by_key(|d| d.span.start);
     Output { diags, plans }
 }
+
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+pub mod hugealloc;

@@ -70,3 +70,7 @@ fn main() {
     let texts: Vec<String> = out.plans.iter().map(|p| p.explain()).collect();
     print!("{}", texts.join("\n"));
 }
+
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[global_allocator]
+static GLOBAL: voo_front::hugealloc::HugeAlloc = voo_front::hugealloc::HugeAlloc;

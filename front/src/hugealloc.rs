@@ -1,0 +1,166 @@
+// Global allocator for the `voo` binary on Linux (x86_64 and aarch64). Allocations of 4 MiB or more get their own 2 MiB-aligned
+// anonymous mapping marked MADV_HUGEPAGE, which makes first-touch page faults far cheaper; everything else uses the system allocator.
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::ptr::null_mut;
+
+extern "C" {
+    fn mmap(addr: *mut u8, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
+    fn munmap(addr: *mut u8, len: usize) -> i32;
+    fn madvise(addr: *mut u8, len: usize, advice: i32) -> i32;
+    fn mremap(old: *mut u8, old_len: usize, new_len: usize, flags: i32, ...) -> *mut u8;
+}
+
+const HUGE: usize = 2 << 20;
+const THRESHOLD: usize = 4 << 20;
+const PROT_READ_WRITE: i32 = 3;
+const MAP_PRIVATE_ANONYMOUS: i32 = 0x22;
+const MADV_HUGEPAGE: i32 = 14;
+const MREMAP_MAYMOVE: i32 = 1;
+const MAP_FAILED: usize = usize::MAX;
+
+pub struct HugeAlloc;
+
+fn is_large(l: &Layout) -> bool {
+    l.size() >= THRESHOLD && l.align() <= HUGE
+}
+
+fn span(size: usize) -> usize {
+    size.next_multiple_of(HUGE)
+}
+
+// Maps span(size) zeroed bytes aligned to 2 MiB; the excess from the aligned over-allocation is unmapped again.
+unsafe fn map_large(size: usize) -> *mut u8 {
+    let len = span(size);
+    let total = len + HUGE;
+    let raw = mmap(null_mut(), total, PROT_READ_WRITE, MAP_PRIVATE_ANONYMOUS, -1, 0);
+    if raw as usize == MAP_FAILED {
+        return null_mut();
+    }
+    let start = (raw as usize).next_multiple_of(HUGE);
+    let head = start - raw as usize;
+    if head > 0 {
+        munmap(raw, head);
+    }
+    let tail = total - head - len;
+    if tail > 0 {
+        munmap((start + len) as *mut u8, tail);
+    }
+    madvise(start as *mut u8, len, MADV_HUGEPAGE);
+    start as *mut u8
+}
+
+unsafe impl GlobalAlloc for HugeAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if is_large(&layout) {
+            map_large(layout.size())
+        } else {
+            System.alloc(layout)
+        }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        if is_large(&layout) {
+            map_large(layout.size())
+        } else {
+            System.alloc_zeroed(layout)
+        }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        if is_large(&layout) {
+            munmap(ptr, span(layout.size()));
+        } else {
+            System.dealloc(ptr, layout);
+        }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let new_layout = Layout::from_size_align_unchecked(new_size, layout.align());
+        let (old_large, new_large) = (is_large(&layout), is_large(&new_layout));
+        if !old_large && !new_large {
+            return System.realloc(ptr, layout, new_size);
+        }
+        if old_large && new_large && layout.align() <= 4096 {
+            let np = mremap(ptr, span(layout.size()), span(new_size), MREMAP_MAYMOVE);
+            if np as usize == MAP_FAILED {
+                return null_mut();
+            }
+            madvise(np, span(new_size), MADV_HUGEPAGE);
+            return np;
+        }
+        let np = self.alloc(new_layout);
+        if !np.is_null() {
+            std::ptr::copy_nonoverlapping(ptr, np, layout.size().min(new_size));
+            self.dealloc(ptr, layout);
+        }
+        np
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe fn fill(p: *mut u8, n: usize) {
+        for i in 0..n {
+            *p.add(i) = (i % 251) as u8;
+        }
+    }
+    unsafe fn check(p: *mut u8, n: usize) -> bool {
+        (0..n).all(|i| *p.add(i) == (i % 251) as u8)
+    }
+
+    #[test]
+    fn large_allocation_is_aligned_and_zeroed() {
+        unsafe {
+            let l = Layout::from_size_align(8 << 20, 8).unwrap();
+            let p = HugeAlloc.alloc_zeroed(l);
+            assert!(!p.is_null());
+            assert_eq!(p as usize % HUGE, 0, "large allocations are 2 MiB aligned");
+            assert!(std::slice::from_raw_parts(p, l.size()).iter().all(|&b| b == 0));
+            fill(p, l.size());
+            assert!(check(p, l.size()));
+            HugeAlloc.dealloc(p, l);
+        }
+    }
+
+    #[test]
+    fn realloc_keeps_contents_across_all_paths() {
+        unsafe {
+            let a = HugeAlloc;
+            let mut l = Layout::from_size_align(6 << 20, 8).unwrap();
+            let mut p = a.alloc_zeroed(l);
+            fill(p, l.size());
+            for new_size in [20 << 20, 5 << 20, 1000, 9 << 20, 100, 30 << 20] {
+                let keep = l.size().min(new_size);
+                p = a.realloc(p, l, new_size);
+                assert!(!p.is_null());
+                assert!(check(p, keep), "prefix kept when resizing {} -> {}", l.size(), new_size);
+                l = Layout::from_size_align(new_size, 8).unwrap();
+                fill(p, l.size());
+            }
+            a.dealloc(p, l);
+        }
+    }
+
+    #[test]
+    fn small_allocations_and_high_alignment() {
+        unsafe {
+            let a = HugeAlloc;
+            let l = Layout::from_size_align(100, 16).unwrap();
+            let p = a.alloc(l);
+            fill(p, 100);
+            let p = a.realloc(p, l, 5000);
+            assert!(check(p, 100));
+            a.dealloc(p, Layout::from_size_align(5000, 16).unwrap());
+            let l = Layout::from_size_align(8 << 20, 65536).unwrap();
+            let p = a.alloc_zeroed(l);
+            assert_eq!(p as usize % 65536, 0);
+            fill(p, l.size());
+            let p = a.realloc(p, l, 12 << 20);
+            assert!(check(p, 8 << 20));
+            assert_eq!(p as usize % 65536, 0, "alignment kept when realloc takes the copy path");
+            a.dealloc(p, Layout::from_size_align(12 << 20, 65536).unwrap());
+        }
+    }
+}
