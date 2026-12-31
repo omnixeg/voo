@@ -282,18 +282,77 @@ fn split_ranges(body: &str, n: usize) -> Vec<std::ops::Range<usize>> {
     cuts.windows(2).map(|w| w[0]..w[1]).collect()
 }
 
+// RFC 4180 style: a field starting with `"` is quoted and `""` is a literal quote. Quoted fields may not contain
+// newlines, which keeps splitting the file at newline boundaries valid for the parallel loader.
+fn split_quoted(line: &str) -> Result<Vec<String>, String> {
+    let mut out = vec![];
+    let mut cur = String::new();
+    let (mut in_q, mut at_start) = (false, true);
+    let mut it = line.chars().peekable();
+    while let Some(c) = it.next() {
+        if in_q {
+            if c == '"' {
+                if it.peek() == Some(&'"') {
+                    cur.push('"');
+                    it.next();
+                } else {
+                    in_q = false;
+                    if !matches!(it.peek(), None | Some(',')) {
+                        return Err("text after a closing quote".into());
+                    }
+                }
+            } else {
+                cur.push(c);
+            }
+        } else if c == ',' {
+            out.push(std::mem::take(&mut cur));
+            at_start = true;
+            continue;
+        } else if c == '"' {
+            if !at_start {
+                return Err("quote inside an unquoted field".into());
+            }
+            in_q = true;
+        } else {
+            cur.push(c);
+        }
+        at_start = false;
+    }
+    if in_q {
+        return Err("unterminated quoted field (quoted fields containing newlines are not supported)".into());
+    }
+    out.push(cur);
+    Ok(out)
+}
+
 fn parse_chunk(text: &str, slot: &[Vec<usize>], specs: &[(String, String)], ncols: usize, line_base: usize) -> Result<Vec<Builder>, String> {
     let mut builders: Vec<Builder> = specs.iter().map(|(_, ty)| Builder::new(ty)).collect::<Result<_, _>>()?;
     for (ln, line) in text.lines().enumerate() {
         if line.is_empty() {
             continue;
         }
-        let mut cnt = 0;
-        for (j, f) in line.split(',').enumerate() {
-            cnt += 1;
+        let row = line_base + ln + 2;
+        let quoted = if line.contains('"') { Some(split_quoted(line).map_err(|e| format!("row {}: {}", row, e))?) } else { None };
+        let mut feed = |j: usize, f: &str| -> Result<(), String> {
             if let Some(ks) = slot.get(j) {
                 for &k in ks {
-                    builders[k].push(f).map_err(|e| format!("column `{}` row {}: {:?}: {}", specs[k].0, line_base + ln + 2, f, e))?;
+                    builders[k].push(f).map_err(|e| format!("column `{}` row {}: {:?}: {}", specs[k].0, row, f, e))?;
+                }
+            }
+            Ok(())
+        };
+        let mut cnt = 0;
+        match &quoted {
+            Some(v) => {
+                for (j, f) in v.iter().enumerate() {
+                    cnt += 1;
+                    feed(j, f)?;
+                }
+            }
+            None => {
+                for (j, f) in line.split(',').enumerate() {
+                    cnt += 1;
+                    feed(j, f)?;
                 }
             }
         }
@@ -318,9 +377,6 @@ fn load(base: &Path, path: &str, cols: &[String]) -> Result<Table, String> {
         .iter()
         .map(|(n, _)| hnames.iter().position(|h| h == n).ok_or_else(|| format!("column `{}` missing in {}", n, full.display())))
         .collect::<Result<_, _>>()?;
-    if text.contains('"') {
-        return Err("quoted CSV fields are not supported".into());
-    }
     let mut slot: Vec<Vec<usize>> = vec![vec![]; hnames.len()];
     for (k, &p) in pos.iter().enumerate() {
         slot[p].push(k);

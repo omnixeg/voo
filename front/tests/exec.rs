@@ -79,3 +79,18 @@ fn unused_columns_are_not_parsed() {
     assert_eq!(run(&format!("{h}b |> agg(s: sum(a));\n")).unwrap(), "s\n3\n");
     assert!(run(&format!("{h}b |> limit(1);\n")).unwrap_err().contains("junk"));
 }
+
+#[test]
+fn quoted_csv_fields_round_trip() {
+    let d = dir();
+    std::fs::write(d.join("q.csv"), "id,name\n1,\"a,b\"\n2,\"say \"\"hi\"\"\"\n3,plain\n4,\n").unwrap();
+    let h = "table q(id: u64, name: str) from \"q.csv\";\n";
+    assert_eq!(run(&format!("{h}q |> sort(id);\n")).unwrap(), "id,name\n1,\"a,b\"\n2,\"say \"\"hi\"\"\"\n3,plain\n4,\n");
+    std::fs::write(d.join("bad1.csv"), "id,name\n1,ab\"c\n").unwrap();
+    std::fs::write(d.join("bad2.csv"), "id,name\n1,\"abc\n").unwrap();
+    std::fs::write(d.join("bad3.csv"), "id,name\n1,\"ab\"c\n").unwrap();
+    for (f, msg) in [("bad1", "quote inside an unquoted field"), ("bad2", "unterminated quoted field"), ("bad3", "text after a closing quote")] {
+        let e = run(&format!("table q(id: u64, name: str) from \"{f}.csv\";\nq |> limit(1);\n")).unwrap_err();
+        assert!(e.contains(msg) && e.contains("row 2"), "{f}: {e}");
+    }
+}
