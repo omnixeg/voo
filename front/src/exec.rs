@@ -538,7 +538,7 @@ fn radix_sorted(t: &Table, kc: &[(usize, bool)]) -> Option<Vec<usize>> {
     Some(radix_perm(keys))
 }
 
-fn agg_col(t: &Table, s: &AggSpec, groups: &[Vec<usize>]) -> Result<Col, String> {
+fn agg_col(t: &Table, s: &AggSpec, groups: &[&[usize]]) -> Result<Col, String> {
     let col = |k: usize| -> Result<&Col, String> { t.cols.get(t.idx(s.cols.get(k).ok_or("missing aggregate column")?)?).ok_or_else(|| "bad column".to_string()) };
     match s.func.as_str() {
         "count" => Ok(Col::U64(groups.iter().map(|g| g.len() as u64).collect())),
@@ -547,7 +547,7 @@ fn agg_col(t: &Table, s: &AggSpec, groups: &[Vec<usize>]) -> Result<Col, String>
                 let mut o = vec![];
                 for g in groups {
                     let mut a = 0u64;
-                    for &i in g {
+                    for &i in g.iter() {
                         a = a.checked_add(v[i] as u64).ok_or("integer overflow in sum")?;
                     }
                     o.push(a);
@@ -558,7 +558,7 @@ fn agg_col(t: &Table, s: &AggSpec, groups: &[Vec<usize>]) -> Result<Col, String>
                 let mut o = vec![];
                 for g in groups {
                     let mut a = 0u64;
-                    for &i in g {
+                    for &i in g.iter() {
                         a = a.checked_add(v[i]).ok_or("integer overflow in sum")?;
                     }
                     o.push(a);
@@ -569,7 +569,7 @@ fn agg_col(t: &Table, s: &AggSpec, groups: &[Vec<usize>]) -> Result<Col, String>
                 let mut o = vec![];
                 for g in groups {
                     let mut a = 0i64;
-                    for &i in g {
+                    for &i in g.iter() {
                         a = a.checked_add(v[i]).ok_or("integer overflow in sum")?;
                     }
                     o.push(a);
@@ -639,34 +639,49 @@ fn aggregate(t: &Table, keys: &[String], specs: &[AggSpec]) -> Result<Table, Str
             }
         });
     }
-    let mut groups: Vec<Vec<usize>> = vec![];
-    if kidx.is_empty() {
+    if n >= u32::MAX as usize {
+        return Err("too many rows to aggregate".into());
+    }
+    // One group id per row (ids in order of first appearance), then a counting sort into one flat index array.
+    // Rows inside a group stay in ascending order, so results (including f64 sums) do not depend on layout.
+    let mut gid: Vec<u32> = Vec::with_capacity(n);
+    
+    let ng: usize = if kidx.is_empty() {
         if n == 0 {
             return Err("aggregate over empty input".into());
         }
-        groups.push((0..n).collect());
-    } else {
-        if codes.len() == 1 {
-            let mut gmap: HashMap<u64, usize, std::hash::BuildHasherDefault<Fx>> = HashMap::default();
-            for (i, &k) in codes[0].iter().enumerate() {
-                let g = *gmap.entry(k).or_insert_with(|| {
-                    groups.push(vec![]);
-                    groups.len() - 1
-                });
-                groups[g].push(i);
-            }
-        } else {
-            let mut gmap: HashMap<Vec<u64>, usize> = HashMap::new();
-            for i in 0..n {
-                let key: Vec<u64> = codes.iter().map(|c| c[i]).collect();
-                let g = *gmap.entry(key).or_insert_with(|| {
-                    groups.push(vec![]);
-                    groups.len() - 1
-                });
-                groups[g].push(i);
-            }
+        gid.resize(n, 0);
+        1
+    } else if codes.len() == 1 {
+        let mut gmap: HashMap<u64, u32, std::hash::BuildHasherDefault<Fx>> = HashMap::default();
+        for &k in &codes[0] {
+            let next = gmap.len() as u32;
+            gid.push(*gmap.entry(k).or_insert(next));
         }
+        gmap.len()
+    } else {
+        let mut gmap: HashMap<Vec<u64>, u32> = HashMap::new();
+        for i in 0..n {
+            let key: Vec<u64> = codes.iter().map(|c| c[i]).collect();
+            let next = gmap.len() as u32;
+            gid.push(*gmap.entry(key).or_insert(next));
+        }
+        gmap.len()
+    };
+    let mut start = vec![0usize; ng + 1];
+    for &g in &gid {
+        start[g as usize + 1] += 1;
     }
+    for g in 0..ng {
+        start[g + 1] += start[g];
+    }
+    let mut fill = start.clone();
+    let mut flat = vec![0usize; n];
+    for (i, &g) in gid.iter().enumerate() {
+        flat[fill[g as usize]] = i;
+        fill[g as usize] += 1;
+    }
+    let groups: Vec<&[usize]> = (0..ng).map(|g| &flat[start[g]..start[g + 1]]).collect();
     let firsts: Vec<usize> = groups.iter().map(|g| g[0]).collect();
     let mut names: Vec<String> = keys.to_vec();
     let mut out: Vec<Col> = kidx.iter().map(|&k| t.cols[k].take(&firsts)).collect();
