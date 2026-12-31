@@ -439,3 +439,21 @@ Both sort paths without a limit stay within 1.05x. Larger limits gain less (limi
 `front/tests/wasm_codecs.py` (29 checks) runs the `parquet-codecs` binaries on gzip, lz4 and brotli files and on one file whose four columns use gzip, lz4, brotli and snappy. Three queries each (group-by, global aggregates with corr, top 15 by a u64) must give output byte-identical to the same data written with snappy, for the native `parquet-codecs` build and for the Wasm build (2,848,769 bytes) under wasmtime. Controls: the plain `parquet` Wasm build (1,605,963 bytes) rejects all four files without a panic and still reads the snappy file identically to native; pointing the Wasm-codec checks at the plain Wasm build makes 12 checks fail (4 files x 3 queries) and nothing else fail.
 
 **Limits.** One writer (pyarrow), one host (wasmtime 52.0.1), 60,000 rows; no performance measurement; the Wasm test is not part of `cargo test`.
+
+
+## Parallel radix sort: tried and rejected (2026-12-31)
+
+**Idea.** A 2,000,000-row `sort(k)` without a limit spends about 140 ms of its sort stage in the single-threaded radix sort. The change sorted up to 8 equal chunks of the (key, row) pairs on separate threads and merged them pairwise, with the earlier chunk winning ties, so the result equals the stable sort. It applied from 262,144 rows, never in Wasm builds, and `VOO_NO_PSORT=1` turned it off. A standalone prototype of the same algorithm, run outside the executor with the same kind of keys, was clearly faster than the single-threaded sort at 2 to 8 threads; that output was not saved, so no figures are quoted here.
+
+**Gate, fixed before the run:** sort stage of `sort(k)` at least 1.25x faster at default threads, every 1-thread total at most 1.05x slower, outputs identical. Paired runs (stage = query time minus a load of all columns), 2,000,000 rows, 9 runs per cell, binary order alternating, one laptop with ±10-20% noise:
+
+| Threads | Query | Total (ms) before -> after | After / before | Sort stage (ms) before -> after | Stage ratio |
+|---|---|---|---|---|---|
+| 1 thread | sort k (31-bit range) | 545.7 -> 545.3 | 1.00x | 211.8 -> 207.7 | 1.02x |
+| 1 thread | sort u (full 64-bit range) | 605.5 -> 598.3 | 0.99x | 249.3 -> 244.4 | 1.02x |
+| default | sort k (31-bit range) | 407.1 -> 406.7 | 1.00x | 220.3 -> 227.4 | 0.97x |
+| default | sort u (full 64-bit range) | 403.5 -> 394.7 | 0.98x | 214.7 -> 218.7 | 0.98x |
+
+**Result: gate failed.** At default threads the `sort(k)` stage ratio was 0.97x, so the parallel path made no measurable difference inside the executor although the prototype was faster. I did not find out why; I did not check whether the parallel path ran at default threads in these queries, so a configuration problem on my side cannot be excluded. Outputs were identical in every run. The change was reverted.
+
+**Tests kept.** `tests/psort_diff.py` (96 checks per seed) sorts six columns (narrow range, 31-bit, i64 extremes, small ties, f64 with repeated values, u64 near the top), ascending and descending, with a plain-Python stable order as oracle, at 1, 2, 3, 5, 6, 7 and 8 threads, plus tiny tables and the default threshold and thread count. It passed for 2 seeds with the change in place and passes on the reverted code; the thread and `VOO_PSORT_MIN` settings are ignored after the revert, so those cases then repeat the same check. Three seeded bugs in the changed code were caught (ties going to the later chunk: 76 failing checks; odd leftover chunk placed first: 47; each chunk dropping its last row: 84). Clippy and the 20 Rust tests were clean after the revert.
