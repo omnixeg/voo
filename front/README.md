@@ -30,4 +30,4 @@ Stages: `filter sort limit select group agg write`. Aggregates: `sum mean min ma
 `cargo test`, plus the scripts in `tests/*.py` (they need a Python environment with duckdb, polars, pyarrow, numpy and pandas).
 
 ## Limits
-CSV only. No nulls (an empty field is an empty string). Quoted fields cannot contain newlines. Sort and grouping are single-threaded. No general speed advantage over DuckDB is established.
+CSV only. An empty numeric or bool field is null (nulls sort last, aggregates ignore them); an empty string field stays an empty string. Quoted fields cannot contain newlines. Sort and grouping are single-threaded. No general speed advantage over DuckDB is established.

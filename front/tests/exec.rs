@@ -94,3 +94,21 @@ fn quoted_csv_fields_round_trip() {
         assert!(e.contains(msg) && e.contains("row 2"), "{f}: {e}");
     }
 }
+
+#[test]
+fn nulls_load_filter_sort_group_aggregate_and_print() {
+    let d = dir();
+    std::fs::write(d.join("nul.csv"), "k,x,s\n1,10,a\n,20,b\n1,,c\n2,5,\n,,d\n2,7,e\n").unwrap();
+    let h = "table n(k: u32, x: i64, s: str) from \"nul.csv\";\n";
+    let r = |q: &str| run(&format!("{h}{q}\n")).unwrap();
+    assert_eq!(r("n |> sort(x) |> select(x, s);"), "x,s\n5,\n7,e\n10,a\n20,b\n,c\n,d\n");
+    assert_eq!(r("n |> sort(x, desc: true) |> select(x, s);"), "x,s\n20,b\n10,a\n7,e\n5,\n,c\n,d\n");
+    assert_eq!(r("n |> group(k) |> agg(n: count(), s: sum(x), m: mean(x));"), "k,n,s,m\n1,2,10,10\n2,2,12,6\n,2,20,20\n");
+    assert_eq!(r("n |> filter(s == \"d\") |> group(k) |> agg(s: sum(x), n: count());"), "k,s,n\n,,1\n");
+    assert_eq!(r("n |> filter(x > 6) |> select(x);"), "x\n10\n20\n7\n");
+    assert_eq!(r("n |> filter(x > 6 or k == 2) |> select(x, k);"), "x,k\n10,1\n20,\n5,2\n7,2\n");
+    assert_eq!(r("n |> filter(not (x > 6) and k == 2) |> select(x, k);"), "x,k\n5,2\n");
+    assert_eq!(r("n |> filter(x + 1 > 10) |> select(x);"), "x\n10\n20\n");
+    assert_eq!(r("n |> agg(c: count(), s: sum(x), lo: min(x), hi: max(x), m: mean(x));"), "c,s,lo,hi,m\n6,42,5,20,10.5\n");
+    assert_eq!(r("n |> filter(s == \"\") |> select(k, x, s);"), "k,x,s\n2,5,\n");
+}

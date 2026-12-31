@@ -91,6 +91,7 @@ struct ArrayPriv {
     _owner: Owner,
     bufs: Vec<*const c_void>,
     children: Vec<*mut ArrowArray>,
+    valid_bits: Vec<u8>,
 }
 
 unsafe extern "C" fn release_array(a: *mut ArrowArray) {
@@ -112,7 +113,7 @@ unsafe fn free_array(a: *mut ArrowArray) {
 }
 
 fn make_array(length: usize, owner: Owner, bufs: Vec<*const c_void>, children: Vec<*mut ArrowArray>) -> *mut ArrowArray {
-    let mut p = Box::new(ArrayPriv { _owner: owner, bufs, children });
+    let mut p = Box::new(ArrayPriv { _owner: owner, bufs, children, valid_bits: vec![] });
     let bp = p.bufs.as_mut_ptr();
     let cp = if p.children.is_empty() { ptr::null_mut() } else { p.children.as_mut_ptr() };
     let (nb, nc) = (p.bufs.len() as i64, p.children.len() as i64);
@@ -151,7 +152,27 @@ fn fmt_of(c: &Col) -> &'static str {
     }
 }
 
-fn col_array(col: Col) -> Result<*mut ArrowArray, String> {
+fn col_array(col: Col, valid: Option<Vec<bool>>) -> Result<*mut ArrowArray, String> {
+    let a = col_array_plain(col)?;
+    if let Some(m) = valid {
+        let mut bits = vec![0u8; m.len().div_ceil(8)];
+        for (i, &v) in m.iter().enumerate() {
+            if v {
+                bits[i / 8] |= 1 << (i % 8);
+            }
+        }
+        // SAFETY: `a` was just created by make_array, so its private_data is a live ArrayPriv that nothing else references.
+        unsafe {
+            let p = &mut *((*a).private_data as *mut ArrayPriv);
+            p.valid_bits = bits;
+            p.bufs[0] = p.valid_bits.as_ptr() as *const c_void;
+            (*a).null_count = m.iter().filter(|&&v| !v).count() as i64;
+        }
+    }
+    Ok(a)
+}
+
+fn col_array_plain(col: Col) -> Result<*mut ArrowArray, String> {
     let null: *const c_void = ptr::null();
     if let Some((n, d)) = num_view(&col) {
         return Ok(make_array(n, Owner::Num(col), vec![null, d], vec![]));
@@ -210,8 +231,8 @@ unsafe extern "C" fn st_next(st: *mut ArrowArrayStream, out: *mut ArrowArray) ->
         }
         Some(t) => {
             let mut kids: Vec<*mut ArrowArray> = vec![];
-            for c in t.cols {
-                match col_array(c) {
+            for (c, v) in t.cols.into_iter().zip(t.valid) {
+                match col_array(c, v) {
                     Ok(a) => kids.push(a),
                     Err(e) => {
                         for k in kids {

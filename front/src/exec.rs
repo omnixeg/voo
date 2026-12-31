@@ -18,6 +18,8 @@ pub enum Col {
 pub struct Table {
     pub names: Vec<String>,
     pub cols: Vec<Col>,
+    // One entry per column: None means no nulls, Some(mask) has true for valid rows. Null rows hold a default value in `cols`.
+    pub valid: Vec<Option<Vec<bool>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -26,6 +28,7 @@ enum V {
     F(f64),
     S(String),
     B(bool),
+    Null,
 }
 
 macro_rules! each {
@@ -100,8 +103,14 @@ impl Table {
         self.names.iter().position(|x| x == n).ok_or_else(|| format!("no column `{}`", n))
     }
     fn take(&self, idx: &[usize]) -> Table {
-        Table { names: self.names.clone(), cols: self.cols.iter().map(|c| c.take(idx)).collect() }
+        Table { names: self.names.clone(), cols: self.cols.iter().map(|c| c.take(idx)).collect(), valid: self.valid.iter().map(|v| take_valid(v, idx)).collect() }
     }
+}
+
+fn take_valid(v: &Option<Vec<bool>>, idx: &[usize]) -> Option<Vec<bool>> {
+    let m = v.as_ref()?;
+    let out: Vec<bool> = idx.iter().map(|&i| m[i]).collect();
+    if out.iter().all(|&x| x) { None } else { Some(out) }
 }
 
 fn vf(v: &V) -> f64 {
@@ -133,9 +142,14 @@ fn eval(e: &Expr, t: &Table, i: usize) -> Result<V, String> {
             if n == "false" {
                 return Ok(V::B(false));
             }
-            Ok(t.cols[t.idx(n)?].value(i))
+            let c = t.idx(n)?;
+            if t.valid[c].as_ref().is_some_and(|m| !m[i]) {
+                return Ok(V::Null);
+            }
+            Ok(t.cols[c].value(i))
         }
         ExprKind::Unary { op, e: inner } => match (*op, eval(inner, t, i)?) {
+            (_, V::Null) => Ok(V::Null),
             ("not", V::B(b)) => Ok(V::B(!b)),
             ("-", V::I(x)) => x.checked_neg().map(V::I).ok_or_else(|| "integer overflow".to_string()),
             ("-", V::F(x)) => Ok(V::F(-x)),
@@ -143,20 +157,34 @@ fn eval(e: &Expr, t: &Table, i: usize) -> Result<V, String> {
         },
         ExprKind::Bin { op, l, r } => {
             if *op == "and" || *op == "or" {
+                // Three-valued logic: false decides `and`, true decides `or`, otherwise null wins over the other operand.
                 let a = match eval(l, t, i)? {
-                    V::B(a) => a,
+                    V::B(a) => Some(a),
+                    V::Null => None,
                     _ => return Err("expected bool".into()),
                 };
-                if (*op == "and" && !a) || (*op == "or" && a) {
-                    return Ok(V::B(a));
+                let decided = Some(*op == "or");
+                if a == decided {
+                    return Ok(V::B(*op == "or"));
                 }
-                return match eval(r, t, i)? {
-                    V::B(b) => Ok(V::B(b)),
-                    _ => Err("expected bool".into()),
+                let b = match eval(r, t, i)? {
+                    V::B(b) => Some(b),
+                    V::Null => None,
+                    _ => return Err("expected bool".into()),
                 };
+                if b == decided {
+                    return Ok(V::B(*op == "or"));
+                }
+                return Ok(match (a, b) {
+                    (Some(x), Some(y)) => V::B(if *op == "and" { x && y } else { x || y }),
+                    _ => V::Null,
+                });
             }
             let a = eval(l, t, i)?;
             let b = eval(r, t, i)?;
+            if matches!(a, V::Null) || matches!(b, V::Null) {
+                return Ok(V::Null);
+            }
             if matches!(*op, "<" | "<=" | ">" | ">=" | "==" | "!=") {
                 let o = vcmp(&a, &b);
                 let res = match (*op, o) {
@@ -200,6 +228,8 @@ fn eval(e: &Expr, t: &Table, i: usize) -> Result<V, String> {
     }
 }
 
+type Chunk = (Vec<Builder>, Vec<Vec<usize>>);
+
 enum Builder {
     U32(Vec<u32>),
     U64(Vec<u64>),
@@ -241,6 +271,29 @@ impl Builder {
             (Builder::Bool(a), Builder::Bool(b)) => a.extend(b),
             (Builder::Str(a), Builder::Str(b)) => a.extend(b),
             _ => unreachable!("builders of one column always have the same type"),
+        }
+    }
+    fn len(&self) -> usize {
+        match self {
+            Builder::U32(v) => v.len(),
+            Builder::U64(v) => v.len(),
+            Builder::I64(v) => v.len(),
+            Builder::F64(v) => v.len(),
+            Builder::Bool(v) => v.len(),
+            Builder::Str(v) => v.len(),
+        }
+    }
+    fn nullable(&self) -> bool {
+        !matches!(self, Builder::Str(_))
+    }
+    fn push_default(&mut self) {
+        match self {
+            Builder::U32(v) => v.push(0),
+            Builder::U64(v) => v.push(0),
+            Builder::I64(v) => v.push(0),
+            Builder::F64(v) => v.push(0.0),
+            Builder::Bool(v) => v.push(false),
+            Builder::Str(v) => v.push(String::new()),
         }
     }
     fn finish(self) -> Col {
@@ -335,8 +388,9 @@ fn split_quoted(line: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-fn parse_chunk(text: &str, slot: &[Vec<usize>], specs: &[(String, String)], ncols: usize, line_base: usize) -> Result<Vec<Builder>, String> {
+fn parse_chunk(text: &str, slot: &[Vec<usize>], specs: &[(String, String)], ncols: usize, line_base: usize) -> Result<Chunk, String> {
     let mut builders: Vec<Builder> = specs.iter().map(|(_, ty)| Builder::new(ty)).collect::<Result<_, _>>()?;
+    let mut nulls: Vec<Vec<usize>> = vec![vec![]; specs.len()];
     for (ln, line) in text.lines().enumerate() {
         if line.is_empty() {
             continue;
@@ -346,7 +400,12 @@ fn parse_chunk(text: &str, slot: &[Vec<usize>], specs: &[(String, String)], ncol
         let mut feed = |j: usize, f: &str| -> Result<(), String> {
             if let Some(ks) = slot.get(j) {
                 for &k in ks {
-                    builders[k].push(f).map_err(|e| format!("column `{}` row {}: {:?}: {}", specs[k].0, row, f, e))?;
+                    if f.trim().is_empty() && builders[k].nullable() {
+                        nulls[k].push(builders[k].len());
+                        builders[k].push_default();
+                    } else {
+                        builders[k].push(f).map_err(|e| format!("column `{}` row {}: {:?}: {}", specs[k].0, row, f, e))?;
+                    }
                 }
             }
             Ok(())
@@ -370,7 +429,7 @@ fn parse_chunk(text: &str, slot: &[Vec<usize>], specs: &[(String, String)], ncol
             return Err(format!("row has {} fields, header has {}", cnt, ncols));
         }
     }
-    Ok(builders)
+    Ok((builders, nulls))
 }
 
 fn load(base: &Path, path: &str, cols: &[String]) -> Result<Table, String> {
@@ -394,7 +453,7 @@ fn load(base: &Path, path: &str, cols: &[String]) -> Result<Table, String> {
     let body = &text[hdr_end..];
     let ranges = split_ranges(body, threads_for(body.len()));
     let (slot_r, specs_r, nc) = (&slot, &specs, hnames.len());
-    let results: Vec<Result<Vec<Builder>, String>> = if ranges.len() == 1 {
+    let results: Vec<Result<Chunk, String>> = if ranges.len() == 1 {
         vec![parse_chunk(body, slot_r, specs_r, nc, 0)]
     } else {
         std::thread::scope(|s| {
@@ -418,13 +477,31 @@ fn load(base: &Path, path: &str, cols: &[String]) -> Result<Table, String> {
         };
     }
     let mut it = results.into_iter();
-    let mut builders = it.next().unwrap()?;
+    let (mut builders, mut nulls) = it.next().unwrap()?;
     for r in it {
-        for (a, b) in builders.iter_mut().zip(r?) {
+        let (bs, ns) = r?;
+        for (k, (a, b)) in builders.iter_mut().zip(bs).enumerate() {
+            let off = a.len();
+            nulls[k].extend(ns[k].iter().map(|p| p + off));
             a.append(b);
         }
     }
-    Ok(Table { names: specs.into_iter().map(|s| s.0).collect(), cols: builders.into_iter().map(Builder::finish).collect() })
+    let total = builders.first().map_or(0, |b| b.len());
+    let valid: Vec<Option<Vec<bool>>> = nulls
+        .iter()
+        .map(|ns| {
+            if ns.is_empty() {
+                None
+            } else {
+                let mut m = vec![true; total];
+                for &p in ns {
+                    m[p] = false;
+                }
+                Some(m)
+            }
+        })
+        .collect();
+    Ok(Table { names: specs.into_iter().map(|s| s.0).collect(), cols: builders.into_iter().map(Builder::finish).collect(), valid })
 }
 
 #[derive(Clone, Copy)]
@@ -523,6 +600,9 @@ fn radix_sorted(t: &Table, kc: &[(usize, bool)]) -> Option<Vec<usize>> {
         return None;
     }
     let (c, desc) = kc[0];
+    if t.valid[c].is_some() {
+        return None;
+    }
     let mut keys: Vec<u64> = match &t.cols[c] {
         Col::U32(v) => v.iter().map(|&x| x as u64).collect(),
         Col::U64(v) => v.clone(),
@@ -538,7 +618,22 @@ fn radix_sorted(t: &Table, kc: &[(usize, bool)]) -> Option<Vec<usize>> {
     Some(radix_perm(keys))
 }
 
-fn agg_col(t: &Table, s: &AggSpec, groups: &[&[usize]]) -> Result<Col, String> {
+// Aggregates ignore null inputs (a row is skipped if any argument column is null there); a group with no valid input
+// gives null. `count()` counts all rows.
+fn agg_col(t: &Table, s: &AggSpec, groups: &[&[usize]]) -> Result<(Col, Option<Vec<bool>>), String> {
+    let argcols: Vec<usize> = s.cols.iter().map(|n| t.idx(n)).collect::<Result<_, _>>()?;
+    let masks: Vec<&Vec<bool>> = argcols.iter().filter_map(|&c| t.valid[c].as_ref()).collect();
+    if s.func == "count" || masks.is_empty() {
+        return Ok((agg_col_plain(t, s, groups)?, None));
+    }
+    let filtered: Vec<Vec<usize>> = groups.iter().map(|g| g.iter().copied().filter(|&i| masks.iter().all(|m| m[i])).collect()).collect();
+    let valid: Vec<bool> = filtered.iter().map(|g| !g.is_empty()).collect();
+    let refs: Vec<&[usize]> = filtered.iter().map(|g| g.as_slice()).collect();
+    let col = agg_col_plain(t, s, &refs)?;
+    Ok((col, if valid.iter().all(|&v| v) { None } else { Some(valid) }))
+}
+
+fn agg_col_plain(t: &Table, s: &AggSpec, groups: &[&[usize]]) -> Result<Col, String> {
     let col = |k: usize| -> Result<&Col, String> { t.cols.get(t.idx(s.cols.get(k).ok_or("missing aggregate column")?)?).ok_or_else(|| "bad column".to_string()) };
     match s.func.as_str() {
         "count" => Ok(Col::U64(groups.iter().map(|g| g.len() as u64).collect())),
@@ -589,8 +684,8 @@ fn agg_col(t: &Table, s: &AggSpec, groups: &[&[usize]]) -> Result<Col, String> {
             let idx: Vec<usize> = groups
                 .iter()
                 .map(|g| {
-                    let mut b = g[0];
-                    for &i in &g[1..] {
+                    let mut b = g.first().copied().unwrap_or(0);
+                    for &i in g.iter().skip(1) {
                         if c.cmp_at(i, b) == want {
                             b = i;
                         }
@@ -639,6 +734,20 @@ fn aggregate(t: &Table, keys: &[String], specs: &[AggSpec]) -> Result<Table, Str
             }
         });
     }
+    // Key columns with nulls get dense codes and null a code of its own, so null forms one group.
+    for (ci, &k) in kidx.iter().enumerate() {
+        if let Some(m) = &t.valid[k] {
+            let mut dict: HashMap<u64, u64> = HashMap::new();
+            for (i, c) in codes[ci].iter_mut().enumerate() {
+                *c = if m[i] {
+                    let l = dict.len() as u64;
+                    *dict.entry(*c).or_insert(l)
+                } else {
+                    u64::MAX
+                };
+            }
+        }
+    }
     if n >= u32::MAX as usize {
         return Err("too many rows to aggregate".into());
     }
@@ -685,15 +794,28 @@ fn aggregate(t: &Table, keys: &[String], specs: &[AggSpec]) -> Result<Table, Str
     let firsts: Vec<usize> = groups.iter().map(|g| g[0]).collect();
     let mut names: Vec<String> = keys.to_vec();
     let mut out: Vec<Col> = kidx.iter().map(|&k| t.cols[k].take(&firsts)).collect();
+    let mut out_valid: Vec<Option<Vec<bool>>> = kidx.iter().map(|&k| take_valid(&t.valid[k], &firsts)).collect();
     for s in specs {
         names.push(s.name.clone());
-        out.push(agg_col(t, s, &groups)?);
+        let (c, v) = agg_col(t, s, &groups)?;
+        out.push(c);
+        out_valid.push(v);
     }
     let nk = kidx.len();
     let mut perm: Vec<usize> = (0..groups.len()).collect();
     if nk > 0 {
         perm.sort_by(|&a, &b| {
-            for c in &out[..nk] {
+            for (c, m) in out[..nk].iter().zip(out_valid[..nk].iter()) {
+                let (na, nb) = match m {
+                    Some(m) => (!m[a], !m[b]),
+                    None => (false, false),
+                };
+                if na || nb {
+                    if na && nb {
+                        continue;
+                    }
+                    return if na { Ordering::Greater } else { Ordering::Less };
+                }
                 let o = c.cmp_at(a, b);
                 if o != Ordering::Equal {
                     return o;
@@ -702,7 +824,7 @@ fn aggregate(t: &Table, keys: &[String], specs: &[AggSpec]) -> Result<Table, Str
             Ordering::Equal
         });
     }
-    Ok(Table { names, cols: out.iter().map(|c| c.take(&perm)).collect() })
+    Ok(Table { names, cols: out.iter().map(|c| c.take(&perm)).collect(), valid: out_valid.iter().map(|v| take_valid(v, &perm)).collect() })
 }
 
 pub fn to_csv(t: &Table) -> String {
@@ -710,7 +832,7 @@ pub fn to_csv(t: &Table) -> String {
     let mut o = t.names.join(",");
     o.push('\n');
     for i in 0..t.rows() {
-        o.push_str(&t.cols.iter().map(|c| q(c.fmt(i))).collect::<Vec<_>>().join(","));
+        o.push_str(&t.cols.iter().zip(t.valid.iter()).map(|(c, m)| if m.as_ref().is_some_and(|m| !m[i]) { String::new() } else { q(c.fmt(i)) }).collect::<Vec<_>>().join(","));
         o.push('\n');
     }
     o
@@ -783,6 +905,17 @@ fn sorted_perm(input: &Plan, keys: &[(String, bool)], base: &Path) -> Result<(Ta
             if !done {
             idx.sort_by(|&a, &b| {
                 for &(c, d) in &kc {
+                    // Nulls sort last in both directions.
+                    let (na, nb) = match &t.valid[c] {
+                        Some(m) => (!m[a], !m[b]),
+                        None => (false, false),
+                    };
+                    if na || nb {
+                        if na && nb {
+                            continue;
+                        }
+                        return if na { Ordering::Greater } else { Ordering::Less };
+                    }
                     let o = t.cols[c].cmp_at(a, b);
                     let o = if d { o.reverse() } else { o };
                     if o != Ordering::Equal {
@@ -807,7 +940,7 @@ fn exec_plan(plan: &Plan, base: &Path) -> Result<Table, String> {
                 for i in r {
                     match eval(expr, &t, i)? {
                         V::B(true) => keep.push(i),
-                        V::B(false) => {}
+                        V::B(false) | V::Null => {}
                         _ => return Err("filter predicate is not bool".into()),
                     }
                 }
@@ -853,7 +986,7 @@ fn exec_plan(plan: &Plan, base: &Path) -> Result<Table, String> {
         Plan::Select { input, cols } => {
             let t = exec_plan(input, base)?;
             let idx: Vec<usize> = cols.iter().map(|c| t.idx(c)).collect::<Result<_, _>>()?;
-            Ok(Table { names: cols.clone(), cols: idx.iter().map(|&i| t.cols[i].clone()).collect() })
+            Ok(Table { names: cols.clone(), cols: idx.iter().map(|&i| t.cols[i].clone()).collect(), valid: idx.iter().map(|&i| t.valid[i].clone()).collect() })
         }
         Plan::Write { input, path } => {
             let t = exec_plan(input, base)?;
