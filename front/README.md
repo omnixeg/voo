@@ -40,3 +40,10 @@ CSV, or Parquet in a build with `--features parquet` (see below). An empty numer
 - `wasm-component/` builds a Wasm component exporting `voo:engine/query@0.1.0` (`check`, `run`): `cargo build --release --target wasm32-wasip2` inside that directory.
 - `python/build_manylinux.sh` builds a `manylinux_2_28_x86_64` wheel in a Docker container.
 - Details, tests and limits: `docs/PHASE2.md`.
+
+## Settings (environment variables)
+All of these change speed only, never results; they exist for tests and debugging.
+- `VOO_THREADS=n`: thread count for the native CSV loader and filter (Wasm builds always use one thread).
+- `VOO_NO_VEC=1`: evaluate filters, `mutate` and expression aggregates row by row instead of in typed chunks.
+- `VOO_VEC_CHUNK=n`: rows per chunk for that vectorised evaluation (default 65536).
+- `VOO_NO_TOPK=1`: always fully sort for `sort |> limit(k)` instead of selecting the first k rows.
