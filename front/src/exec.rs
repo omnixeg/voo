@@ -1692,7 +1692,11 @@ fn sort_table(t: Table, keys: &[(String, bool)]) -> Result<(Table, Vec<usize>), 
             let fast = radix_sorted(&t, &kc);
             let done = fast.is_some();
             let mut idx: Vec<usize> = fast.unwrap_or_else(|| (0..t.rows()).collect());
-            if !done {
+            let strkey = if !done && kc.len() == 1 { match (&t.cols[kc[0].0], &t.valid[kc[0].0]) { (Col::Str(v), None) => Some(v), _ => None } } else { None };
+            if let Some(v) = strkey {
+                // Single string key without nulls: compare the strings directly. The sort is stable, so ties keep row order in both directions.
+                if kc[0].1 { idx.sort_by(|&a, &b| v[b].cmp(&v[a])); } else { idx.sort_by(|&a, &b| v[a].cmp(&v[b])); }
+            } else if !done {
             idx.sort_by(|&a, &b| {
                 for &(c, d) in &kc {
                     // Nulls sort last in both directions.
