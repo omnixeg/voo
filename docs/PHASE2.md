@@ -431,4 +431,11 @@ Both sort paths without a limit stay within 1.05x. Larger limits gain less (limi
 
 **Tests.** `tests/parquet.py` takes an optional fourth argument, a `parquet-codecs` binary: for each of the three codecs the nine queries on an 8-row-group file give output byte-identical to the same data as CSV (1 and 16 threads), and the plain build rejects the file without a panic; 76 checks pass in total (27 codec parity checks). Controls: running the 27 parity checks against the plain `parquet` binary makes 27 fail and nothing else fail, and the original checks still pass on the plain build. A Wasm build gave output identical to the native build for all three codecs on a 50,000-row, 6-row-group file under wasmtime (one group-by query each). Clippy is clean with and without the feature.
 
-**Limits.** Parquet files written by one writer (pyarrow); one `parquet` crate version; one host. The `parquet-codecs` Wasm build was not covered by a committed test script (it was checked once by hand, as above), no performance was measured for the codecs, and a file with several codecs in different columns was not tested.
+**Limits.** Parquet files written by one writer (pyarrow); one `parquet` crate version; one host. No performance was measured for the codecs. The two gaps first listed here (no committed Wasm test, no mixed-codec file) are closed in the next section.
+
+
+## Wasm and mixed-codec test for parquet-codecs (2026-12-31)
+
+`front/tests/wasm_codecs.py` (29 checks) runs the `parquet-codecs` binaries on gzip, lz4 and brotli files and on one file whose four columns use gzip, lz4, brotli and snappy. Three queries each (group-by, global aggregates with corr, top 15 by a u64) must give output byte-identical to the same data written with snappy, for the native `parquet-codecs` build and for the Wasm build (2,848,769 bytes) under wasmtime. Controls: the plain `parquet` Wasm build (1,605,963 bytes) rejects all four files without a panic and still reads the snappy file identically to native; pointing the Wasm-codec checks at the plain Wasm build makes 12 checks fail (4 files x 3 queries) and nothing else fail.
+
+**Limits.** One writer (pyarrow), one host (wasmtime 52.0.1), 60,000 rows; no performance measurement; the Wasm test is not part of `cargo test`.
