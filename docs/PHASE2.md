@@ -619,3 +619,17 @@ Change: when a sort has exactly one key, that key is a string column with no nul
 Gate, fixed before the run (1 thread, 1M rows, medians of 9 interleaved runs, two independent repetitions, both had to pass): string sort with 101k distinct keys at least 1.10x faster; string sort with 1M unique keys and int sort at most 1.05x slower; outputs identical. Result: **PASS** on both repetitions. Old/new: 101k distinct 1.16x and 1.17x (1131.1 -> 973.1 and 1145.2 -> 978.5 ms), descending 1.25x and 1.24x (reported only, not gated), 1M unique 1.17x and 1.19x, int sort 1.00x and 0.98x, outputs identical. The figures were copied from run output (`/tmp/voo-verify/sk_summary.txt`), not saved in the repo.
 
 Correctness: `strsort_diff.py` passes at seeds 1, 7 and 13 (42 checks each), `move_diff.py` at seeds 1 and 7, `select_diff.py`, and the other suites in the run. Seeded bugs: descending branch sorting ascending fails 5 `strsort_diff` checks and 2 `move_diff` checks; an unstable ascending sort fails 4 and 11. A full fresh-export verification is recorded in STATUS.md.
+
+## Re-measurement against DuckDB at c3b332b (laptop, 1 thread each)
+
+Script: `bench/vs_duck.py <path to voo binary>` (needs duckdb, numpy and pandas; writes into `~/.cache`). 1M rows, 1 thread for both tools, DuckDB 2.0.1 reading the CSV inside each timed query, both writing the full result to a CSV file, medians of 7 interleaved runs. Outputs were compared (sorted lines for group-by) and were identical in every case.
+
+| Query | voo (ms) | DuckDB (ms) | voo / DuckDB |
+|---|---|---|---|
+| string group-by, 101k groups, count + sum | 453.3 | 154.9 | 2.93x |
+| string sort | 933.7 | 624.3 | 1.50x |
+| string contains filter | 289.3 | 86.8 | 3.33x |
+| int group-by, 1000 groups, count + sum | 155.2 | 82.2 | 1.89x |
+| int sort | 234.2 | 190.4 | 1.23x |
+
+voo is slower than DuckDB on all five queries. This is a different query set and data from the earlier laptop measurements (different columns, two aggregates, full result written), so these ratios are not directly comparable with the earlier ones, and no improvement or regression is claimed from the difference. The figures were copied from run output (`/tmp/voo-verify/vs_summary.txt`), not saved in the repo.
