@@ -14,7 +14,7 @@ bad_float = list(good); bad_float[200_123] = bad_float[200_123].replace(",", ",x
 ragged = list(good); ragged[250_000] = "1,2,3"
 bad_first = list(good); bad_first[5] = "1,2,3"; bad_first[290_000] = "9,9,9"
 sets = {"good": good, "bad_float_deep": bad_float, "ragged": ragged, "two_errors_first_wins": bad_first}
-qs = ["t |> sort(a) |> select(a);", "t |> group(region) |> agg(n: count(), s: sum(v), r: corr(v, w));", "t |> filter(g < 3) |> sort(w, a) |> limit(20);"]
+qs = ["t |> filter(w / (g - 500) > 1) |> agg(n: count());", 't |> filter(region == "EU" and v > 0.5) |> sort(a) |> limit(5);', "t |> filter(v > 0.5) |> agg(n: count(), s: sum(w));", "t |> sort(a) |> select(a);", "t |> group(region) |> agg(n: count(), s: sum(v), r: corr(v, w));", "t |> filter(g < 3) |> sort(w, a) |> limit(20);"]
 bad = 0
 for sname, lines in sets.items():
     write(lines)

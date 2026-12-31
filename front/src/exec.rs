@@ -255,6 +255,16 @@ impl Builder {
     }
 }
 
+fn split_rows(n: usize, k: usize) -> Vec<std::ops::Range<usize>> {
+    let k = k.clamp(1, n.max(1));
+    let chunk = n.div_ceil(k).max(1);
+    let mut v: Vec<_> = (0..n).step_by(chunk).map(|s| s..(s + chunk).min(n)).collect();
+    if v.is_empty() {
+        v.push(0..0);
+    }
+    v
+}
+
 fn threads_for(len: usize) -> usize {
     if let Some(n) = std::env::var("VOO_THREADS").ok().and_then(|s| s.parse::<usize>().ok()) {
         return n.max(1);
@@ -775,13 +785,38 @@ fn exec_plan(plan: &Plan, base: &Path) -> Result<Table, String> {
         Plan::Scan { path, cols, .. } => load(base, path, cols),
         Plan::Filter { input, expr, .. } => {
             let t = exec_plan(input, base)?;
-            let mut keep = vec![];
-            for i in 0..t.rows() {
-                match eval(expr, &t, i)? {
-                    V::B(true) => keep.push(i),
-                    V::B(false) => {}
-                    _ => return Err("filter predicate is not bool".into()),
+            let n = t.rows();
+            let ranges = split_rows(n, threads_for(n.saturating_mul(16)));
+            let eval_range = |r: std::ops::Range<usize>| -> Result<Vec<usize>, String> {
+                let mut keep = vec![];
+                for i in r {
+                    match eval(expr, &t, i)? {
+                        V::B(true) => keep.push(i),
+                        V::B(false) => {}
+                        _ => return Err("filter predicate is not bool".into()),
+                    }
                 }
+                Ok(keep)
+            };
+            // Chunks are in row order, so the first Err found while concatenating is the one a single-threaded run would hit.
+            let parts: Vec<Result<Vec<usize>, String>> = if ranges.len() == 1 {
+                vec![eval_range(ranges[0].clone())]
+            } else {
+                std::thread::scope(|s| {
+                    let hs: Vec<_> = ranges
+                        .iter()
+                        .map(|r| {
+                            let r = r.clone();
+                            let f = &eval_range;
+                            s.spawn(move || f(r))
+                        })
+                        .collect();
+                    hs.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("filter thread panicked".to_string()))).collect()
+                })
+            };
+            let mut keep = Vec::new();
+            for p in parts {
+                keep.extend(p?);
             }
             Ok(t.take(&keep))
         }
