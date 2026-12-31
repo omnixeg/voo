@@ -24,7 +24,7 @@ Diagnostics carry a code, a span, notes with the available columns, and an optio
 ## What does not exist
 
 - No browser build or JavaScript/npm package. The `wasm32-unknown-unknown` target is installed on this machine but nothing has been built for it.
-- The WIT `run` takes a `base-dir` and reads files. The Rust API now has `voo_front::run_in_memory(source, files)`, which runs on file contents passed in memory with no disk access (see PHASE2.md), and the WIT component now exports it as `run-files(source, files)`. It runs under wasmtime and, transpiled with `jco` 1.44.0, from Node (`runFiles` equals the native disk run; see PHASE2.md). There is no browser test, bundler setup or npm package yet; the transpiled output is 209,864 bytes of JavaScript plus a 718,746-byte core Wasm module and imports WASI shims.
+- The WIT `run` takes a `base-dir` and reads files. The Rust API now has `voo_front::run_in_memory(source, files)`, which runs on file contents passed in memory with no disk access (see PHASE2.md), and the WIT component now exports it as `run-files(source, files)`. It runs under wasmtime and, transpiled with `jco` 1.44.0, from Node (`runFiles` equals the native disk run; see PHASE2.md). A headless Chrome test (`front/tests/browser_chrome.sh`, 5-row input, no timing) also matched the native output; there is no large-file, other-browser or worker test, bundler setup or npm package yet; the transpiled output is 209,864 bytes of JavaScript plus a 718,746-byte core Wasm module and imports WASI shims.
 - The Wasm build reads the whole file with the serial path (the parallel read is Unix-only) and uses no threads.
 - No server mode, no MCP server, no tool definitions for LLMs, no language server, no playground.
 - No macOS or Windows binaries or wheels.
