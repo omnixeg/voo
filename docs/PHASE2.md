@@ -346,7 +346,7 @@ Both sort paths without a limit stay within 1.05x. Larger limits gain less (limi
 
 **Result.** Highest glibc symbol needed: `GLIBC_2.28` (the host build needed GLIBC_2.34). Wheel: `voo-0.0.1-py3-none-manylinux_2_28_x86_64.whl`. `auditwheel show` reports it consistent with the `manylinux_2_28_x86_64` tag. In the glibc 2.28 container both smoke checks passed. **Negative control:** a wheel built from the host library but labelled manylinux_2_28 fails to import in the same container (`version `GLIBC_2.32' not found`), so the test can fail.
 
-**Limits.** x86_64 only; the smoke test ran on one Python (3.12) and one pyarrow version, in one container; the wheel was not uploaded or installed on another distribution; no macOS or Windows wheel. The script mounts the host Rust toolchain, so it needs a host `rustc` that runs on glibc 2.28 or newer.
+**Limits.** x86_64 only; the smoke test ran in one container; it passed on five CPython versions rebuilt from commit fa94c14 (Python 3.9.25 21.0.0, 3.10.22 25.0.1, 3.11.18 27.0.0, 3.12.16 27.0.0, 3.13.18 27.0.0; as listed: Python 3.9.25, pyarrow 21.0.0; Python 3.10.22, pyarrow 25.0.1; Python 3.11.18, pyarrow 27.0.0; Python 3.12.16, pyarrow 27.0.0; Python 3.13.18, pyarrow 27.0.0), still only one pyarrow release per Python; the wheel was not uploaded or installed on another distribution; no macOS or Windows wheel. The script mounts the host Rust toolchain, so it needs a host `rustc` that runs on glibc 2.28 or newer.
 
 
 ## Parquet zstd, optional feature (2026-12-31)
