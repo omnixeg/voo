@@ -15,9 +15,9 @@ def write(name, edit=None):
             e = str(i % 7 - 3)
             if edit and i == edit: e = "oops"
             f.write(f"{i},{a},{i * 0.5},w{i % 5},{e}\n")
-write("ok.csv"); write("bad_rej.csv", edit=50)   # row 50 has a = 50 % 11 = 6 -> kept by a > 3
-write("bad_rej.csv", edit=44)                      # row 44 has a = 0 -> rejected by a > 3
-write("bad_kept.csv", edit=50)                     # row 50 has a = 6 -> kept
+write("ok.csv")
+write("bad_rej.csv", edit=44)    # row 44 has a = 44 % 11 = 0, so a > 3 rejects it
+write("bad_kept.csv", edit=50)   # row 50 has a = 50 % 11 = 6, so a > 3 keeps it
 DECL = 'table t(id: u64, a: i64, b: f64, c: str, e: i64) from "{}";\n'
 Q = "t |> filter(a > 3) |> agg(n: count(), sb: sum(b), se: sum(e));"
 def run(engine, fn, lazy):
