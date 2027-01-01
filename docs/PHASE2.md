@@ -1213,7 +1213,7 @@ string sort 8T       old(THP off)   476.7 | new(THP off)   462.2 new/old  0.97 |
 GATE (THP off: new <= 1.05x slower than old; THP on: new >= 1.20x faster than old; identical; THP disabled per process via prctl: new binary <= 1.05x slower than old, identical outputs): PASS
 ```
 
-Honesty notes: repetitions 1 and 2 ran code that differed from the committed code only in extern signatures and a C-string literal (done to satisfy clippy; repetition 3 covers the signature change; the final `c"..."` literal change was checked with clippy, 24 Rust tests and four suites but not re-timed). THP was disabled per process with `prctl`, not by the system setting, so the sysfs branch of the probe was only unit-tested, not exercised end to end. The 2 MiB alignment path is still untested here. Wasm and non-Linux builds do not use the allocator.
+Honesty notes: repetitions 1 and 2 ran code that differed from the committed code only in extern signatures and a C-string literal (done to satisfy clippy; repetition 3 covers the signature change; the final `c"..."` literal change was checked with clippy, 24 Rust tests and four suites but not re-timed). THP was disabled per process with `prctl`, not by the system setting, so the sysfs branch of the probe was only unit-tested, not exercised end to end. The 2 MiB alignment path is still untested here. (Update 2027-01-01: its arithmetic is now tested; only the kernel-side `munmap` of trimmed ranges on a misaligned mapping is not. See the section near the end of this file.) Wasm and non-Linux builds do not use the allocator.
 
 
 ## In-memory run entry point (`voo_front::run_in_memory`): kept, with one formal gate miss
