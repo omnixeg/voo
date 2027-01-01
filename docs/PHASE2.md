@@ -1720,3 +1720,19 @@ Gate, fixed before the run (1M rows, medians of 9 interleaved whole-process runs
 Correctness: `front/tests/fused_diff.py` extended with 4 string-key queries and 9 string inputs (mixed words, multibyte keys, keys with leading and trailing spaces, `007` against `7`, case, many distinct keys, one key, only empty keys, a bad integer after a string key, an invalid UTF-8 byte): 1240 runs across 8 queries, 31 inputs and 5 thread counts, 0 differences between fused and `VOO_NO_FUSE=1`. Seeded bugs, all caught: reversing the key sort (252 differences), ignoring `min` and `max` in the merge (128), removing the overflow guard (8, the general path reports `integer overflow in sum` while the fused path returned a result). Also passing: 31 Rust tests, clippy 0 (after fixing one `needless_range_loop` in the new code), `wasm32-wasip1` and `wasm32-wasip2` builds, and on the new binary `e2e`, `threads_parity`, `distributions`, `nulls`, `quoted`, `quoted_nl`, `count_only`, `vec_diff`, `lazy_diff`, `global_diff`, `strsort_diff`, and against the committed binary `merge_diff` (36), `read_diff` (85) and `arena_diff` (43).
 
 Against the second prototype: the 101k-key case was about 200 ms before and about 120 ms now at 8 threads, against 85.6 ms for the prototype and 69.6 ms for DuckDB on a similar file earlier (not the same run), so the engine is closer but still not at DuckDB's level. Limits: one string key, integer aggregates only; no nulls (an empty integer field falls back; an empty string key is an ordinary group); CSV only; not on Wasm or at 1 thread; one machine and file shape.
+
+## DuckDB comparison at 1 and 8 threads after the fused group-by (laptop, 24 cores; engine at d4b977c, 2027-01-01)
+
+Same script and settings as the earlier tables (`BENCH_T=<threads> python bench/vs_duck.py`), 1M rows, DuckDB 2.0.1 reading the CSV inside each timed query on one persistent connection, medians of 7 interleaved runs, outputs identical in all ten cases. One run per setting; figures copied from run output, not saved in the repo. Run-to-run noise on this machine is 10-20%.
+
+| Query | 1 thread: voo / DuckDB (ms) | ratio | 8 threads: voo / DuckDB (ms) | ratio |
+|---|---|---|---|---|
+| string group-by (101k groups) | 226.5 / 145.3 | 1.56x | 106.6 / 65.3 | 1.63x |
+| string sort | 651.7 / 586.4 | 1.11x | 357.7 / 181.9 | 1.97x |
+| string contains filter | 137.5 / 85.6 | 1.61x | 68.3 / 38.2 | 1.79x |
+| int group-by (1000 groups) | 104.1 / 80.0 | 1.30x | 22.3 / 37.3 | 0.60x |
+| int sort | 145.8 / 178.4 | 0.82x | 67.8 / 62.5 | 1.09x |
+
+Reading: voo is now clearly faster than DuckDB on int group-by at 8 threads (0.60x) and on int sort at 1 thread (0.82x); 8-thread int sort (1.09x) is within noise. It is still 1.5x to 2x slower on string group-by, string sort at 8 threads (1.97x) and the `contains` filter. Nothing here supports a "100x" claim.
+
+A mistake of mine, recorded: a profiling script run just before this table (`contains` filter, load-only and int-filter queries) created a fresh DuckDB connection for every timed call, which inflated DuckDB's times (for example 58.5 ms against 38.2 ms for the `contains` query at 8 threads). It made the `contains` gap look like 1.09x and led me to write that the earlier 1.6x to 1.8x figure was stale. That conclusion was wrong and is retracted; the table above, from the persistent-connection harness, is the measurement to use. The profile's voo-only numbers are not affected.
