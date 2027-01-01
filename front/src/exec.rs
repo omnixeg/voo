@@ -1992,6 +1992,309 @@ fn fused_group(text: &str, key: (&str, IntTy), sp: &[FusedSpec], key_name: &str,
     Some(Ok(Table { names, cols, valid: vec![None; n] }))
 }
 
+// Fused scan and group-by for one string key column (same rules and fallbacks as the integer path): per-thread hash tables keyed by
+// slices of the file text, a parallel merge by hash partition, and a sort of the groups by key bytes (the order `str::cmp` gives).
+fn str_key_hash(b: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &c in b {
+        h ^= u64::from(c);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h ^ (h >> 29)
+}
+
+struct STable<'a> {
+    keys: Vec<&'a [u8]>,
+    hashes: Vec<u64>,
+    cnt: Vec<u64>,
+    acc: Vec<i128>,
+    slots: Vec<u32>,
+    mask: usize,
+}
+
+impl<'a> STable<'a> {
+    fn new() -> STable<'a> {
+        STable { keys: vec![], hashes: vec![], cnt: vec![], acc: vec![], slots: vec![u32::MAX; 1 << 10], mask: (1 << 10) - 1 }
+    }
+    fn grow(&mut self) {
+        let n = self.slots.len() * 2;
+        let m = n - 1;
+        let mut s = vec![u32::MAX; n];
+        for (i, &h) in self.hashes.iter().enumerate() {
+            let mut p = (h as usize) & m;
+            while s[p] != u32::MAX {
+                p = (p + 1) & m;
+            }
+            s[p] = i as u32;
+        }
+        self.slots = s;
+        self.mask = m;
+    }
+    fn group(&mut self, key: &'a [u8], h: u64, init: &[i128]) -> usize {
+        let mut p = (h as usize) & self.mask;
+        loop {
+            let e = self.slots[p];
+            if e == u32::MAX {
+                let g = self.keys.len();
+                self.keys.push(key);
+                self.hashes.push(h);
+                self.cnt.push(0);
+                self.acc.extend_from_slice(init);
+                self.slots[p] = g as u32;
+                if self.keys.len() * 2 > self.slots.len() {
+                    self.grow();
+                }
+                return g;
+            }
+            let e = e as usize;
+            if self.hashes[e] == h && self.keys[e] == key {
+                return e;
+            }
+            p = (p + 1) & self.mask;
+        }
+    }
+}
+
+struct StrPlan {
+    ncols: usize,
+    key_pos: usize,
+    need: Vec<Option<usize>>,
+    slot_ty: Vec<IntTy>,
+    kinds: Vec<AggKind>,
+    spec_slot: Vec<usize>,
+    init: Vec<i128>,
+}
+
+fn merge_acc(k: AggKind, a: i128, b: i128) -> i128 {
+    match k {
+        AggKind::Count => a,
+        AggKind::Sum => a + b,
+        AggKind::Min => a.min(b),
+        AggKind::Max => a.max(b),
+    }
+}
+
+fn int_col_of(ty: IntTy, it: impl Iterator<Item = i128>) -> Col {
+    match ty {
+        IntTy::U32 => Col::U32(it.map(|x| x as u32).collect()),
+        IntTy::U64 => Col::U64(it.map(|x| x as u64).collect()),
+        IntTy::I64 => Col::I64(it.map(|x| x as i64).collect()),
+    }
+}
+
+fn scan_str_range<'a>(bytes: &'a [u8], a: usize, b: usize, fp: &StrPlan) -> Option<(STable<'a>, usize, Vec<i128>)> {
+    let ns = fp.kinds.len();
+    let mut t = STable::new();
+    let mut maxabs = vec![0i128; ns];
+    let mut vals = [0i128; 8];
+    let mut i = a;
+    let mut rows = 0usize;
+    while i < b {
+        if bytes[i] == b'\n' {
+            i += 1;
+            continue;
+        }
+        let (mut f, mut fs, mut p) = (0usize, i, i);
+        let mut key: &[u8] = &[];
+        loop {
+            let c = if p < b { bytes[p] } else { b'\n' };
+            if c == b',' || c == b'\n' {
+                if f >= fp.ncols {
+                    return None;
+                }
+                if f == fp.key_pos {
+                    key = &bytes[fs..p];
+                } else if let Some(slot) = fp.need[f] {
+                    vals[slot] = parse_int(&bytes[fs..p], fp.slot_ty[slot])?;
+                }
+                f += 1;
+                if c == b'\n' {
+                    break;
+                }
+                fs = p + 1;
+            } else if c == b'"' || c == b'\r' {
+                return None;
+            }
+            p += 1;
+        }
+        if f != fp.ncols {
+            return None;
+        }
+        i = p + 1;
+        let g = t.group(key, str_key_hash(key), &fp.init);
+        t.cnt[g] += 1;
+        let base = g * ns;
+        for j in 0..ns {
+            let v = vals[fp.spec_slot[j]];
+            match fp.kinds[j] {
+                AggKind::Count => {}
+                AggKind::Sum => {
+                    t.acc[base + j] += v;
+                    let m = v.abs();
+                    if m > maxabs[j] {
+                        maxabs[j] = m;
+                    }
+                }
+                AggKind::Min => {
+                    if v < t.acc[base + j] {
+                        t.acc[base + j] = v;
+                    }
+                }
+                AggKind::Max => {
+                    if v > t.acc[base + j] {
+                        t.acc[base + j] = v;
+                    }
+                }
+            }
+        }
+        rows += 1;
+    }
+    Some((t, rows, maxabs))
+}
+
+fn fused_str_group(text: &str, sp: &[FusedSpec], key_name: &str, nt: usize) -> Option<Result<Table, String>> {
+    let bytes = text.as_bytes();
+    if bytes.len() as u64 >= (1u64 << 32) {
+        return None;
+    }
+    let hdr_end = text.find('\n').map_or(text.len(), |i| i + 1);
+    let header = text[..hdr_end].trim_end_matches('\n');
+    if header.is_empty() || header.contains('"') || header.contains('\r') {
+        return None;
+    }
+    let hnames: Vec<&str> = header.split(',').map(str::trim).collect();
+    let key_pos = hnames.iter().position(|h| *h == key_name)?;
+    let mut need: Vec<Option<usize>> = vec![None; hnames.len()];
+    let mut slot_ty: Vec<IntTy> = vec![];
+    let mut spec_slot = vec![];
+    for (kind, col, _) in sp {
+        match (kind, col) {
+            (AggKind::Count, _) | (_, None) => spec_slot.push(0),
+            (_, Some((name, ty))) => {
+                let pos = hnames.iter().position(|h| h == name)?;
+                if pos == key_pos {
+                    return None;
+                }
+                let slot = match need[pos] {
+                    Some(s) => s,
+                    None => {
+                        slot_ty.push(*ty);
+                        need[pos] = Some(slot_ty.len() - 1);
+                        slot_ty.len() - 1
+                    }
+                };
+                spec_slot.push(slot);
+            }
+        }
+    }
+    if slot_ty.len() > 8 {
+        return None;
+    }
+    let kinds: Vec<AggKind> = sp.iter().map(|x| x.0).collect();
+    let init: Vec<i128> = kinds
+        .iter()
+        .map(|k| match k {
+            AggKind::Min => i128::MAX,
+            AggKind::Max => i128::MIN,
+            _ => 0,
+        })
+        .collect();
+    let fp = StrPlan { ncols: hnames.len(), key_pos, need, slot_ty, kinds, spec_slot, init };
+    let ns = fp.kinds.len();
+    let ranges = newline_ranges(bytes, hdr_end, nt);
+    let results: Vec<Option<(STable, usize, Vec<i128>)>> = std::thread::scope(|s| {
+        let hs: Vec<_> = ranges
+            .iter()
+            .map(|&(a, b)| {
+                let fp = &fp;
+                s.spawn(move || scan_str_range(bytes, a, b, fp))
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap_or(None)).collect()
+    });
+    let mut parts = vec![];
+    for r in results {
+        parts.push(r?);
+    }
+    let rows_total: usize = parts.iter().map(|p| p.1).sum();
+    for j in 0..ns {
+        if fp.kinds[j] == AggKind::Sum && fp.slot_ty[fp.spec_slot[j]] == IntTy::I64 {
+            let m = parts.iter().map(|p| p.2[j]).max().unwrap_or(0);
+            if (rows_total as i128) * m >= (1i128 << 63) {
+                return None;
+            }
+        }
+    }
+    let tables: Vec<STable> = parts.into_iter().map(|p| p.0).collect();
+    let np = nt.max(1);
+    let merged: Option<Vec<STable>> = std::thread::scope(|s| {
+        let hs: Vec<_> = (0..np)
+            .map(|p| {
+                let (tables, fp) = (&tables, &fp);
+                s.spawn(move || {
+                    let mut m = STable::new();
+                    for t in tables {
+                        for i in 0..t.keys.len() {
+                            if ((t.hashes[i] >> 40) as usize) % np == p {
+                                let g = m.group(t.keys[i], t.hashes[i], &fp.init);
+                                m.cnt[g] += t.cnt[i];
+                                for j in 0..ns {
+                                    m.acc[g * ns + j] = merge_acc(fp.kinds[j], m.acc[g * ns + j], t.acc[i * ns + j]);
+                                }
+                            }
+                        }
+                    }
+                    m
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().ok()).collect()
+    });
+    let merged = merged?;
+    let mut rows: Vec<(&[u8], usize, usize)> = Vec::new();
+    for (pi, m) in merged.iter().enumerate() {
+        for (i, &k) in m.keys.iter().enumerate() {
+            rows.push((k, pi, i));
+        }
+    }
+    rows.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    let mut keycol = StrVec::new();
+    for r in &rows {
+        keycol.push(std::str::from_utf8(r.0).ok()?);
+    }
+    let mut names = vec![key_name.to_string()];
+    let mut cols = vec![Col::Str(keycol)];
+    for (j, (kind, col, name)) in sp.iter().enumerate() {
+        names.push(name.to_string());
+        let val = |r: &(&[u8], usize, usize)| merged[r.1].acc[r.2 * ns + j];
+        cols.push(match kind {
+            AggKind::Count => Col::U64(rows.iter().map(|r| merged[r.1].cnt[r.2]).collect()),
+            AggKind::Min | AggKind::Max => int_col_of(col.map(|c| c.1)?, rows.iter().map(&val)),
+            AggKind::Sum => {
+                let ty = col.map(|c| c.1)?;
+                if ty == IntTy::I64 {
+                    let mut v = Vec::with_capacity(rows.len());
+                    for r in &rows {
+                        v.push(i64::try_from(val(r)).ok()?);
+                    }
+                    Col::I64(v)
+                } else {
+                    let mut v = Vec::with_capacity(rows.len());
+                    for r in &rows {
+                        match u64::try_from(val(r)) {
+                            Ok(x) => v.push(x),
+                            Err(_) => return Some(Err("integer overflow in sum".to_string())),
+                        }
+                    }
+                    Col::U64(v)
+                }
+            }
+        });
+    }
+    let n = cols.len();
+    Some(Ok(Table { names, cols, valid: vec![None; n] }))
+}
+
 fn fused_int_group(input: &Plan, keys: &[String], specs: &[AggSpec], base: &Path) -> Option<Result<Table, String>> {
     let Plan::Scan { path, cols, .. } = input else { return None };
     if keys.len() != 1 || specs.is_empty() || cfg!(target_arch = "wasm32") || std::env::var_os("VOO_NO_FUSE").is_some() {
@@ -2000,7 +2303,8 @@ fn fused_int_group(input: &Plan, keys: &[String], specs: &[AggSpec], base: &Path
     let ty_of = |name: &str| -> Option<IntTy> {
         cols.iter().find_map(|c| c.split_once(':').filter(|(n, _)| *n == name).and_then(|(_, t)| int_ty(t)))
     };
-    let kty = ty_of(&keys[0])?;
+    let key_is_str = cols.iter().any(|c| c.split_once(':').is_some_and(|(n, t)| n == keys[0] && t == "str"));
+    let kty = if key_is_str { IntTy::I64 } else { ty_of(&keys[0])? };
     let mut sp: Vec<FusedSpec> = vec![];
     for s in specs {
         match s.func.as_str() {
@@ -2030,7 +2334,8 @@ fn fused_int_group(input: &Plan, keys: &[String], specs: &[AggSpec], base: &Path
     if nt < 2 {
         return Some(general(&text));
     }
-    match fused_group(&text, (keys[0].as_str(), kty), &sp, keys[0].as_str(), nt) {
+    let fused = if key_is_str { fused_str_group(&text, &sp, keys[0].as_str(), nt) } else { fused_group(&text, (keys[0].as_str(), kty), &sp, keys[0].as_str(), nt) };
+    match fused {
         Some(r) => Some(r),
         None => Some(general(&text)),
     }

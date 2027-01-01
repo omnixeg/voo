@@ -36,7 +36,7 @@ QUERIES = {
  "u64 key": 'table t(g: u64, k: i64, h: i64) from "t.csv";\nt |> group(g) |> agg(s: sum(h), m: max(k));\n',
 }
 def run(q, data, nofuse, threads):
-    open(f"{d}/t.csv", "w", newline="").write(data)
+    open(f"{d}/t.csv", "wb").write(data if isinstance(data, bytes) else data.encode("utf-8"))
     open(f"{d}/q.voo", "w").write(q)
     env = {k: v for k, v in os.environ.items() if not k.startswith("VOO_")}
     env["VOO_THREADS"] = str(threads)
@@ -44,6 +44,28 @@ def run(q, data, nofuse, threads):
         env["VOO_NO_FUSE"] = "1"
     r = subprocess.run([B, "run", f"{d}/q.voo"], capture_output=True, cwd=d, env=env)
     return r.returncode, r.stdout, r.stderr.replace(d.encode(), b"<D>")
+
+SDECL = 'table t(g: str, k: i64, h: i64) from "t.csv";\n'
+QUERIES.update({
+ "str count+sum": SDECL + "t |> group(g) |> agg(c: count(), s: sum(k));\n",
+ "str four aggs": SDECL + "t |> group(g) |> agg(c: count(), s: sum(k), lo: min(h), hi: max(h));\n",
+ "str sum of u64": 'table t(g: str, k: u64, h: i64) from "t.csv";\nt |> group(g) |> agg(s: sum(k), m: max(h));\n',
+ "str count only": SDECL + "t |> group(g) |> agg(c: count());\n",
+})
+WORDS = ["a", "b", "ab", "B", "é", "日本", "", "x y", " x", "x ", "007", "7", "longer-key-with-more-text-0000001", "key\t1"]
+def srows(n, words=WORDS):
+    return "".join(f"{rnd.choice(words)},{rnd.randint(-500, 500)},{rnd.randint(-500, 500)}\n" for _ in range(n))
+CASES.update({
+ "str mixed words": "g,k,h\n" + srows(BIG),
+ "str multibyte": "g,k,h\n" + srows(BIG, ["é", "è", "日本", "日", "\U0001f600", "ü"]),
+ "str spaces and zeros": "g,k,h\n" + srows(BIG, [" 1", "1 ", "01", "1", "001", " ", "  "]),
+ "str case": "g,k,h\n" + srows(BIG, ["a", "A", "b", "B", "aa", "Aa"]),
+ "str many distinct": "g,k,h\n" + "".join(f"key{i:07d},{i % 13},{i % 7}\n" for i in range(BIG)),
+ "str one key": "g,k,h\n" + "".join(f"same,{rnd.randint(1, 99)},2\n" for _ in range(BIG)),
+ "str only empty keys": "g,k,h\n" + "".join(f",{rnd.randint(1, 99)},2\n" for _ in range(BIG)),
+ "str key then bad int": "g,k,h\n" + srows(BIG) + "x,abc,1\n",
+})
+CASES["str invalid utf8"] = b"g,k,h\n" + srows(BIG).encode("utf-8") + b"\xff\xfe,1,1\n"
 bad = n = 0
 for qn, q in QUERIES.items():
     for cn, data in CASES.items():
