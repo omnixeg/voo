@@ -1,0 +1,60 @@
+import json, os, subprocess, sys
+BIN = sys.argv[1]
+HERE = os.path.dirname(os.path.abspath(__file__))
+SERVER = os.path.join(HERE, "..", "agent", "mcp_server.py")
+TOOLS = json.load(open(os.path.join(HERE, "..", "agent", "voo-tools.json")))["tools"]
+bad = 0
+def check(ok, label):
+    global bad
+    bad += not ok
+    print("PASS" if ok else "FAIL", label, flush=True)
+def talk(lines):
+    inp = "\n".join(l if isinstance(l, str) else json.dumps(l) for l in lines) + "\n"
+    p = subprocess.run([sys.executable, "-I", SERVER], input=inp, capture_output=True, text=True, timeout=60, env={**os.environ, "VOO_BIN": BIN})
+    return p, [json.loads(l) for l in p.stdout.splitlines() if l.strip()]
+def rpc(i, method, params=None):
+    m = {"jsonrpc": "2.0", "id": i, "method": method}
+    if params is not None:
+        m["params"] = params
+    return m
+def call(i, name, args):
+    return rpc(i, "tools/call", {"name": name, "arguments": args})
+def text(x):
+    return x["result"]["content"][0]["text"]
+DECL = 'table t(a: i64) from "t.csv";\n'
+p, o = talk([rpc(1, "initialize", {}), {"jsonrpc": "2.0", "method": "notifications/initialized"}, rpc(2, "ping"), rpc(3, "tools/list")])
+check(p.returncode == 0 and len(o) == 3, "clean exit; a notification gets no reply (3 replies for 3 requests)")
+check(o[0]["result"]["capabilities"] == {"tools": {}} and o[0]["result"]["serverInfo"]["name"] == "voo-mcp" and "protocolVersion" in o[0]["result"], "initialize returns protocolVersion, tools capability and serverInfo")
+check(o[1]["result"] == {}, "ping returns an empty result")
+listed = o[2]["result"]["tools"]
+check([t["name"] for t in listed] == [t["name"] for t in TOOLS], "tools/list names match voo-tools.json, in order")
+check(all(t["inputSchema"]["required"] == ["source"] and "source" in t["inputSchema"]["properties"] for t in listed), "every tool requires a source")
+only_run = "files" in [t for t in listed if t["name"] == "voo_run"][0]["inputSchema"]["properties"] and all("files" not in t["inputSchema"]["properties"] for t in listed if t["name"] != "voo_run")
+check(only_run, "only voo_run accepts files")
+p, o = talk([call(1, "voo_check", {"source": DECL + 't |> filter(a = 1);\n'}), call(2, "voo_check", {"source": DECL + 't |> filter(a == 1);\n'})])
+j1 = json.loads(text(o[0])); j2 = json.loads(text(o[1]))
+check(j1["ok"] is False and j1["diagnostics"][0]["code"] == "E0100" and j1["file"] == "program.voo" and "/tmp" not in text(o[0]), "voo_check: the diagnostic is returned, the file is program.voo and no host path leaks")
+check(j2["ok"] is True and o[1]["result"]["isError"] is False, "voo_check: a valid program gives ok")
+p, o = talk([call(1, "voo_fix", {"source": DECL + 't |> limit(1)\n'}), call(2, "voo_fix", {"source": DECL + 't |> filter(a = 1);\n'})])
+check(text(o[0]).rstrip().endswith("t |> limit(1);"), "voo_fix: inserts the missing ;")
+check(text(o[1]).rstrip().endswith("t |> filter(a = 1);"), "voo_fix: does not apply a MaybeIncorrect fix")
+p, o = talk([call(1, "voo_run", {"source": DECL + 't |> filter(a >= 2);\n', "files": {"t.csv": "a\n1\n2\n3\n"}}), call(2, "voo_run", {"source": DECL + 't |> filter(a >= 2);\n'})])
+check(text(o[0]) == "a\n2\n3\n" and o[0]["result"]["isError"] is False, "voo_run: attached files are used and the rows come back")
+check(o[1]["result"]["isError"] is True and "runtime error" in text(o[1]) and "/tmp" not in text(o[1]), "voo_run: a missing file is an error result without a host path")
+import tempfile
+sent_dir = tempfile.mkdtemp(prefix="voo-mcp-sentinel-")
+sentinel = os.path.join(sent_dir, "target.csv")
+open(sentinel, "w").write("UNTOUCHED")
+for nm in ("../x.csv", "/etc/passwd", "a/b.csv", ".hidden", "", "a\\b", sentinel, "../../../../../../.." + sentinel):
+    p, o = talk([call(1, "voo_run", {"source": DECL + "t |> limit(1);\n", "files": {nm: "OVERWRITTEN"}})])
+    r0 = o[0].get("result") if o else None
+    check(bool(r0) and r0.get("isError") is True and "invalid file name" in r0["content"][0]["text"], f"voo_run: file name {nm!r} is rejected")
+check(open(sentinel).read() == "UNTOUCHED", "no file outside the temp directory was written (an absolute name pointing at a planted file left it untouched)")
+p, o = talk([call(1, "voo_check", {"source": DECL, "files": {"t.csv": "a\n"}}), call(2, "voo_check", {"source": 5}), call(3, "voo_check", {}), call(4, "voo_run", {"source": DECL, "files": {"t.csv": 5}})])
+check(all(x["result"]["isError"] is True for x in o), "bad arguments give error results, not crashes")
+p, o = talk([rpc(1, "tools/call", {"name": "nope", "arguments": {"source": ""}}), rpc(2, "no/such"), "not json", {"id": 9}, rpc(3, "ping")])
+codes = [o[0]["error"]["code"], o[1]["error"]["code"], o[2]["error"]["code"], o[3]["error"]["code"]]
+check(codes == [-32602, -32601, -32700, -32600] and o[4]["result"] == {}, "unknown tool, unknown method, malformed JSON and a non-request give JSON-RPC errors and the server keeps going")
+check(p.returncode == 0 and all(set(x) <= {"jsonrpc", "id", "result", "error"} for x in o), "the server exits cleanly and writes only protocol messages to stdout")
+print("TOTAL FAILURES", bad)
+sys.exit(1 if bad else 0)
