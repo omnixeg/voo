@@ -1,0 +1,12 @@
+{
+  "name": "voo-engine",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Voo query engine as a WebAssembly component, transpiled with jco (not published).",
+  "type": "module",
+  "main": "index.mjs",
+  "exports": { ".": "./index.mjs" },
+  "scripts": { "build": "./build.sh", "test": "node test.mjs" },
+  "dependencies": { "@bytecodealliance/preview2-shim": "^0.32.4" },
+  "devDependencies": { "@bytecodealliance/jco": "^1.44.0" }
+}

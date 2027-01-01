@@ -40,3 +40,12 @@ Diagnostics carry a code, a span, notes with the available columns, and an optio
 ## About the delegated research
 
 Fifty topic prompts (browser packaging, threads, formats, MCP, agent tooling, benchmarking and others) were run through opencode with a generic model that cannot browse. Its answers came from model memory and contain errors (one example: it described `jco` as a Rust-to-Wasm transpiler, but `jco` transpiles components to JavaScript). They are unverified, were kept outside the repo, and none of their content is used in this document. An earlier attempt to run 54 research subagents returned no results.
+
+## `front/web/` package skeleton (added 2027-01-01)
+
+`front/web/` wraps the jco-transpiled component: `build.sh` transpiles it into `dist/` (about 941 KB), `index.mjs` exports `check(source)` and `runFiles(source, files)` (files is an object from path to text; returns `{ok, csv}` or `{ok, error}`), and `test.mjs <native voo>` runs 9 checks in Node, all passing. `node_modules/`, `dist/` and the lockfile are git-ignored. It is not published anywhere.
+
+Things found while building it: (1) `build.sh` needs the component built first; a component older than the engine silently lacks newer syntax (a component built before mixed sort directions returned `E0205` for `desc(n)` until rebuilt), so the component must be rebuilt after every engine change; (2) my first `index.mjs` had a JavaScript syntax error (`&&` mixed with `??`), caught by `node --check`.
+
+Not done: no bundler, worker, other-browser or size-over-the-wire test for this package; the browser import-map step is only in `tests/browser_chrome.sh`; no CI runs it.
+
