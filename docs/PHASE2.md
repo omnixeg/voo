@@ -1606,3 +1606,24 @@ P09 old=['CORRECT', 'CORRECT', 'CORRECT'] new=['CORRECT', 'CORRECT', 'CORRECT']
 Result: **criterion met in both runs.** Run 2, the clean one: old message 13 of 30 correct (43%), 17 invalid; new message 30 of 30 (100%). Run 1: 17 of 30 against 30 of 30. No answer in either arm was valid but wrong. The old arm fell from 17 to 13 between the runs; that fits the model having had help from its tools in run 1, but sampling noise could also explain it and I cannot separate the two. The old-arm failures were mostly the model keeping the `=` (`region = "north"`), inventing a form (`filter("pro")`, `mutate(revenue qty * price)`) or dropping the output name in `agg` (`agg(sum(qty))`, `agg(count)`, and `agg(corr(qty, price))` in all three samples).
 
 Limits, and they matter: this measures how well a small model follows a suggested fix that is written into the message, because the new message contains the replacement itself; it does not show that the checker explains errors better in general. The 10 programs contain one slip each by construction, I chose them, and the 3 samples of one program are not independent trials. One model, one prompt style, one run per configuration. The earlier whole-task repair loop (36 attempts) already repaired both `=` cases after one retry with the old message, so in that setup the gain would have been small; here the slip is measured in isolation. The earlier agent measurements were not repeated with the new message. Nothing here measures a model that has not seen the checker's message at all.
+
+## Whole-task repair loop rerun with the single-`=` hint: inconclusive (one small model, 2027-01-01)
+
+Question: does the note and suggested fix for a single `=` raise the end-to-end repair rate in the 12-task loop (36 attempts, `check --fix`, one retry)? The original task wording was not saved and the README has grown from 4,278 to 6,561 bytes since, so this is a new measurement, not a repeat: I wrote 12 fresh tasks of the same kinds (group and aggregate, sort, limit, filter, `contains`, `corr`, `mutate`, a mixed-direction sort) over the same kind of 200-row `sales` table, sent the current README with the project name replaced by a neutral word, and ran every model call in an empty scratch directory. Design: generate the 36 first attempts once, apply `check --fix` once (it does not depend on the diagnostic text, since the hint adds only a `MaybeIncorrect` fix), then retry each attempt that still fails under both messages, the old one (commit 8a9ffc3) and the new one, 3 samples each. Criterion fixed before the run: among retried attempts whose two messages differ, the new arm's correct rate at least 15 points above the old arm's; fewer than 3 such attempts means inconclusive. Scoring compared data rows only.
+
+Result: **inconclusive, 0 attempts could test the hint.** Run output (copied from `/tmp/voo-verify/repair_loop_out.txt`, not saved in the repo):
+
+```
+STAGE1 {"CORRECT": 34, "WRONG": 0, "INVALID": 2, "RUNFAIL": 0}
+STAGE2 {"CORRECT": 34, "WRONG": 0, "INVALID": 2, "RUNFAIL": 0}
+RETRY candidates: 2; with a different message in the two arms: 0
+RETRY correct/total by arm (all retried attempts, and only those whose message differs): {"old": {"all": [6, 6], "diff": [0, 0]}, "new": {"all": [6, 6], "diff": [0, 0]}}
+PIPELINE old: 108 of 108 = 100.0 percent correct after the repair loop
+PIPELINE new: 108 of 108 = 100.0 percent correct after the repair loop
+T04 s0 raw=INVALID  afterfix=INVALID  | sales |> filter(region == "north" && qty > 10);
+T04 s1 raw=INVALID  afterfix=INVALID  | sales |> filter(region == "north" && qty > 10);
+```
+
+34 of 36 first attempts were correct as written (the earlier loop: 22 of 36 correct). The only 2 failures were the same query, `filter(region == "north" && qty > 10)` (the language combines conditions with `and`); `check --fix` did not change them, and the retry repaired both in both arms, with identical messages in the two arms. No attempt used a single `=`, so the slip the hint targets never occurred and the pipeline rate is 100% in both arms for reasons unrelated to the hint. I cannot say why the first-attempt rate rose: the README now has a "Common mistakes" section, and the tasks were written by me after seeing the earlier failure modes (the mixed-direction sort task is stated very explicitly), the language name was neutral and the directories were empty, all changed together. Treat the jump as unexplained, not as an improvement of the language.
+
+What it adds: the checker's answer to `&&` is three diagnostics (two `unexpected character `&`` and a knock-on `expected `)``), none with a note or fix, and the README does not say that conditions are combined with `and` and `or`, although six valid fixtures use them. Limits: one small model, 12 tasks of my choosing, 3 samples each, one run.
