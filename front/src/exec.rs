@@ -1865,7 +1865,7 @@ type FusedSpec<'a> = (AggKind, Option<(&'a str, IntTy)>, &'a str);
 
 fn fused_group(text: &str, key: (&str, IntTy), sp: &[FusedSpec], key_name: &str, nt: usize) -> Option<Result<Table, String>> {
     let bytes = text.as_bytes();
-    if bytes.len() >= (1usize << 32) {
+    if bytes.len() as u64 >= (1u64 << 32) {
         return None;
     }
     let hdr_end = text.find('\n').map_or(text.len(), |i| i + 1);
