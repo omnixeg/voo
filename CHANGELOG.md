@@ -5,7 +5,7 @@ All notable changes to Voo are recorded here, newest first. Format: Keep a Chang
 ## [Unreleased] - 2026-12-31
 
 ### Verification
-- Last fully verified commit: `f6c78fc` (fresh `git archive` export: every suite passed; `merge_diff`, `arena_diff`, `select_diff`, `move_diff` and `csv_out_diff` also passed at seeds 1 and 7). Later commits change docs only.
+- Last fully verified commit: `08e7bf6` (fresh `git archive` export: every suite passed; `merge_diff`, `arena_diff`, `select_diff`, `move_diff` and `csv_out_diff` also passed at seeds 1 and 7). Later commits change docs only.
 
 ### Added
 - Mixed sort directions: `sort(region, desc(price))` and `asc(col)` give a key its own direction; `desc: true` still applies to every unwrapped key, so existing programs are unchanged (`sortmix_diff.py`: 48 checks per seed against a Python oracle and the pre-change binary; 3 new invalid and 1 new valid fixtures). The syntax is my proposal, recorded in `docs/DECISIONS.md` for you to accept or change.
