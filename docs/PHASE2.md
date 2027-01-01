@@ -1356,3 +1356,18 @@ Caveat, important: the README's own example is `t |> sort(region, desc(price));`
 The caveat in the section above was that the README example (`sort(region, desc(price))`) nearly equals the task's answer. This test used a task whose columns differ from the example: "sort by qty ascending then price descending and keep the first 10 rows". Same model, README and harness; 12 samples; judged by `voo check`, `voo run` and a pandas oracle. Gate, fixed beforehand: at least 6 of 12 correct. Result: **12 of 12 correct, 0 invalid**, all twelve answers identical: `sales |> sort(qty, desc(price)) |> limit(10);`. Run output was in `/tmp/voo-verify/readme3_summary.txt` (not saved in the repo).
 
 Reading: the model applied the documented `desc(col)` form to other columns, so the wording is usable beyond the literal example (before the form existed the same kind of task scored 0). Limits: one small model, one task type (two keys, first ascending, second descending), no test of `asc(col)`, three or more keys, or combining with `desc: true`. The twelve identical answers suggest low sampling variety.
+
+
+## DuckDB comparison at 1 and 8 threads, re-measured at 847f45f (laptop, 24 cores; engine code identical to 08e7bf6)
+
+Same script and settings as the earlier tables (`BENCH_T=<threads> python bench/vs_duck.py`), 1M rows, DuckDB 2.0.1 reading the CSV inside each timed query, both tools writing the full result to a file, medians of 7 interleaved runs, outputs identical in all ten cases. One run per setting; figures copied from run output (`/tmp/voo-verify/vsf_summary.txt`), not saved in the repo. Run-to-run noise on this machine is 10-20%. THP was `madvise` here. This run includes the THP fallback, mixed sort directions and the web package; the previous table was measured at a58bfe3.
+
+| Query | 1 thread: voo / DuckDB (ms) | ratio | 8 threads: voo / DuckDB (ms) | ratio |
+|---|---|---|---|---|
+| string group-by (101k groups) | 325.7 / 202.9 | 1.61x | 255.1 / 95.5 | 2.67x |
+| string sort | 796.2 / 809.6 | 0.98x | 419.0 / 236.4 | 1.77x |
+| string contains filter | 166.4 / 100.1 | 1.66x | 86.2 / 47.6 | 1.81x |
+| int group-by (1000 groups) | 130.5 / 103.6 | 1.26x | 74.4 / 46.8 | 1.59x |
+| int sort | 188.0 / 236.8 | 0.79x | 87.0 / 80.3 | 1.08x |
+
+Clear wins (ratio below 0.9): int sort at 1T. Within noise (0.9 to 1.1): string sort at 1T, int sort at 8T.
