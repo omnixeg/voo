@@ -1403,3 +1403,27 @@ The earlier note said the 2 MiB alignment path of `front/src/hugealloc.rs` was u
 Change: the alignment arithmetic moved into a pure function, `trim_plan(raw) -> (start, head, tail)`, and a new test `trim_plan_aligns_and_accounts_for_every_byte` feeds it five synthetic misaligned addresses. It checks that `start` is 2 MiB aligned, that `head + len + tail` equals the whole mapping, and that at most one 2 MiB block is trimmed per side. Behaviour is meant to be unchanged; the two `munmap` calls use the same values as before.
 
 Checks: with the change the allocator tests pass (5 of 5). Two seeded bugs each make the new test fail: aligning to 4096, and a tail that is 4096 bytes too long. Clippy is clean and the full Rust suite passes. The new test covers the arithmetic only. It does not show that the kernel accepts the resulting `munmap` ranges on a misaligned mapping, and that part is still untested.
+
+## Compact key table for string key coding: prototype missed its gate (not built, 2027-01-01)
+
+Question: the three hasher experiments changed only the hash function and all were slower. Is the cost instead the table layout? In `aggregate`, `HashMap<&str, u64>` keeps a pointer into the big string arena, so every hit compares against a string at a random place, and growth re-hashes strings with SipHash. A throwaway prototype outside the repo (not saved) compared the current shape with a candidate: the same SipHash, but an open-addressing table of (32-bit hash tag, key index), a compact arena holding only the distinct keys, and growth that re-inserts from the stored tag without re-hashing. 1M rows, 1 thread, medians of 9 interleaved runs, default `-O`, codes compared for equality.
+
+Gate, fixed before the run: on 101k mixed keys the candidate at least 1.30x faster (current/candidate >= 1.30); on 1,000 keys and on about 1M unique keys at most 1.05x slower (current/candidate >= 0.95); codes identical. Result: **FAIL**, on the 1,000-key case only. Run output (copied, not saved in the repo; repetitions 2 and 3 ran the same binary unchanged):
+
+```
+rep 1 mixed 101k keys        current 100.5 ms  candidate 66.6 ms   1.51x  identical: true
+rep 1 1000 keys              current  16.7 ms  candidate 19.8 ms   0.85x  identical: true
+rep 1 about 1M unique keys   current 382.3 ms  candidate 207.3 ms  1.84x  identical: true
+rep 2 mixed 101k keys        current  83.1 ms  candidate 54.4 ms   1.53x
+rep 2 1000 keys              current  15.5 ms  candidate 21.5 ms   0.72x
+rep 2 about 1M unique keys   current 392.5 ms  candidate 199.3 ms  1.97x
+rep 3 mixed 101k keys        current  98.0 ms  candidate 77.5 ms   1.26x
+rep 3 1000 keys              current  16.8 ms  candidate 20.3 ms   0.83x
+rep 3 about 1M unique keys   current 397.0 ms  candidate 205.4 ms  1.93x
+```
+
+Machine load average was about 6.5 during the runs (other processes were running), so absolute times are noisy; the 1,000-key slowdown was the same direction in all three repetitions, and mixed-101k passed in two of three (1.26x in repetition 3 is under the 1.30x bar).
+
+What this shows: in isolation, table layout is a larger lever than the hash function was. It is about 1.5x on mixed keys and about 1.9x on unique keys, and slower by 3-6 ms on 1,000 keys. What it does not show: an engine gain. The earlier hasher work taught that isolated wins can vanish in the engine (a hasher 1.94x faster isolated was slower in-engine, cause unknown), and this prototype did not run inside `aggregate`. By the profile above, key coding is 86 ms of a 297 ms process for 101k keys, so a 1.5x gain there would be worth roughly 29 ms (about 10%), my estimate and not a measurement.
+
+Not done: a hybrid that picks the layout by the number of distinct keys, or a table sized up front for the 1,000-key case, might remove the small-key loss. That is untested and would be a new experiment with its own gate fixed first; I did not relax this gate after seeing the numbers.
