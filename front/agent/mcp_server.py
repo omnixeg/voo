@@ -5,6 +5,17 @@ BIN = os.environ.get("VOO_BIN", "voo")
 MAX_OUT = 200000
 MAX_FILES_BYTES = 5_000_000
 TIMEOUT = 30
+CPU_SECONDS = int(os.environ.get("VOO_MCP_CPU_SECONDS", "60"))
+MEMORY_MB = int(os.environ.get("VOO_MCP_MEMORY_MB", "2048"))
+
+def limits():
+    import resource
+    resource.setrlimit(resource.RLIMIT_CPU, (CPU_SECONDS, CPU_SECONDS))
+    resource.setrlimit(resource.RLIMIT_AS, (MEMORY_MB * 1024 * 1024, MEMORY_MB * 1024 * 1024))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+def died_of_limit(r):
+    return r.returncode is not None and (r.returncode < 0 or r.returncode in (137, 152))
 
 class RpcError(Exception):
     def __init__(self, code, message):
@@ -57,9 +68,14 @@ def call_tool(name, args):
             open(os.path.join(d, n), "w", encoding="utf-8", newline="").write(body)
         if name == "voo_run":
             try:
-                pl = subprocess.run([BIN, "plan", prog], capture_output=True, text=True, timeout=TIMEOUT, cwd=d)
+                pl = subprocess.run([BIN, "plan", prog], capture_output=True, text=True, timeout=TIMEOUT, cwd=d, preexec_fn=limits)
             except (subprocess.TimeoutExpired, OSError) as e:
                 return text_result(f"cannot plan the program: {type(e).__name__}", True)
+            if died_of_limit(pl) and not pl.stdout.strip():
+                return text_result(f"stopped: planning the program exceeded a resource limit ({CPU_SECONDS} s of CPU or {MEMORY_MB} MB of memory) or crashed.", True)
+            if pl.returncode != 0:
+                msg = (pl.stdout + pl.stderr).replace(d + os.sep, "").replace(d, "")
+                return text_result("cannot plan the program:\n" + msg[:MAX_OUT], True)
             if any(l.lstrip().startswith("Write ") for l in pl.stdout.splitlines()):
                 return text_result("refused: the program contains a `write` stage. voo_run returns the result as text and never writes files; remove the `write` stage.", True)
             for l in pl.stdout.splitlines():
@@ -72,11 +88,13 @@ def call_tool(name, args):
                         return text_result(f"refused: the program reads {path!r}, which was not passed in `files`. voo_run only reads files given in `files`, by plain name.", True)
         cmd = [BIN if a == "voo" else a.replace("{file}", prog) for a in tool["command"]]
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT, cwd=d)
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT, cwd=d, preexec_fn=limits)
         except subprocess.TimeoutExpired:
             return text_result(f"timed out after {TIMEOUT} seconds", True)
         except OSError as e:
             return text_result(f"cannot start the voo binary ({BIN}): {e}", True)
+        if died_of_limit(r) and not r.stdout.strip():
+            return text_result(f"stopped: the program exceeded a resource limit ({CPU_SECONDS} s of CPU or {MEMORY_MB} MB of memory) or crashed.", True)
         out = r.stdout + (("\n" + r.stderr) if r.stderr.strip() else "")
         out = out.replace(d + os.sep, "").replace(d, "")
         if len(out) > MAX_OUT:
