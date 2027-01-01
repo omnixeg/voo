@@ -122,6 +122,10 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Diag>) {
                 if i + 1 < n && b[i + 1] == b'>' {
                     toks.push(tk(Tok::Pipe, i, i + 2));
                     i += 2;
+                } else if i + 1 < n && b[i + 1] == b'|' {
+                    diags.push(Diag::new("E0001", "unexpected `||`", Span::new(i, i + 2)).note("conditions are combined with `or`, not `||`").fix(Span::new(i, i + 2), "or", "MaybeIncorrect"));
+                    toks.push(tk(Tok::Ident("or".to_string()), i, i + 2));
+                    i += 2;
                 } else {
                     diags.push(Diag::new("E0001", "unexpected `|`", Span::new(i, i + 1)).note("the pipe operator is `|>`").fix(Span::new(i, i + 1), "|>", "MachineApplicable"));
                     toks.push(tk(Tok::Pipe, i, i + 1));
@@ -145,6 +149,16 @@ pub fn lex(src: &str) -> (Vec<Token>, Vec<Diag>) {
             }
             b'=' => {
                 if i + 1 < n && b[i + 1] == b'=' { toks.push(tk(Tok::EqEq, i, i + 2)); i += 2; } else { toks.push(tk(Tok::Assign, i, i + 1)); i += 1; }
+            }
+            b'&' => {
+                if i + 1 < n && b[i + 1] == b'&' {
+                    diags.push(Diag::new("E0001", "unexpected `&&`", Span::new(i, i + 2)).note("conditions are combined with `and`, not `&&`").fix(Span::new(i, i + 2), "and", "MaybeIncorrect"));
+                    toks.push(tk(Tok::Ident("and".to_string()), i, i + 2));
+                    i += 2;
+                } else {
+                    diags.push(Diag::new("E0001", "unexpected `&`", Span::new(i, i + 1)).note("conditions are combined with `and`, not `&`"));
+                    i += 1;
+                }
             }
             b'!' => {
                 if i + 1 < n && b[i + 1] == b'=' {
