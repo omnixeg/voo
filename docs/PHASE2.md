@@ -1371,3 +1371,9 @@ Same script and settings as the earlier tables (`BENCH_T=<threads> python bench/
 | int sort | 188.0 / 236.8 | 0.79x | 87.0 / 80.3 | 1.08x |
 
 Clear wins (ratio below 0.9): int sort at 1T. Within noise (0.9 to 1.1): string sort at 1T, int sort at 8T.
+
+## Colab multi-core DuckDB comparison: attempted 2027-01-01, no results
+
+The plan was to repeat `bench/vs_duck.py` on a Colab CPU VM (Xeon 2.2 GHz, 2 cores, DuckDB 1.3.2) with a scrubbed build of the voo binary, to see whether the laptop ratios hold on another machine. The run produced no timings. `colab exec` ran for about 1400 s with no output and then failed with `RuntimeError: Connection was lost`; the CLI then asked for a new authorization code and aborted. Nothing from the run was kept or copied into this file. The laptop figures above (commit `847f45f`, 1M rows, outputs identical) remain the only comparison on record.
+
+Next attempt, if made: a much smaller workload (fewer interleaved runs), one thread setting per call, output written to a file on the VM and fetched with `colab download`, so a lost connection cannot discard it. Any result must be labelled as a different machine.
