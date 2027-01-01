@@ -11,6 +11,7 @@ All notable changes to Voo are recorded here, newest first. Format: Keep a Chang
 ### Measured
 - Colab DuckDB comparison (2027-01-01; Xeon 2-core VM, DuckDB 1.3.2, 1M rows, median of 5 interleaved runs, outputs identical; a different machine and DuckDB version from the laptop table; a single run). voo/DuckDB at 1 and 2 threads: string group-by 1.47x / 1.37x, string sort 0.42x / 0.43x, contains filter 1.27x / 1.32x, int group-by 0.91x / 0.72x, int sort 1.03x / 1.01x. The first attempt lost its connection and produced nothing; this is the retry. The string-sort ratio is not read as a win because DuckDB's time on this VM is far above its laptop time and the cause is not separated; see `docs/PHASE2.md`.
 - `front/README.md` and `docs/STATUS.md` no longer call the Colab section the current DuckDB comparison or say no Colab run has been done.
+- Tried and not built (2027-01-01): a compact key table for string key coding was 1.5x (mixed 101k keys) and 1.9x (1M unique keys) faster in an isolated prototype but 0.72x-0.85x on 1,000 keys, past the pre-set 0.95x limit, so it was not built; it was not run inside the engine. See `docs/PHASE2.md`.
 
 ### Tests
 - `hugealloc`: the 2 MiB alignment arithmetic is now a pure function (`trim_plan`) with a test on synthetic misaligned addresses. Before this, a seeded bug (aligning to 4096) passed every allocator test. The kernel-side `munmap` of the trimmed ranges on a misaligned mapping is still untested. See `docs/PHASE2.md`.
