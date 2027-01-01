@@ -50,6 +50,26 @@ for nm in ("../x.csv", "/etc/passwd", "a/b.csv", ".hidden", "", "a\\b", sentinel
     r0 = o[0].get("result") if o else None
     check(bool(r0) and r0.get("isError") is True and "invalid file name" in r0["content"][0]["text"], f"voo_run: file name {nm!r} is rejected")
 check(open(sentinel).read() == "UNTOUCHED", "no file outside the temp directory was written (an absolute name pointing at a planted file left it untouched)")
+wdir = tempfile.mkdtemp(prefix="voo-mcp-write-")
+keep = os.path.join(wdir, "existing.csv")
+open(keep, "w").write("KEEP\n")
+newfile = os.path.join(wdir, "created.csv")
+FILES = {"t.csv": "a\n1\n2\n"}
+def runp(src):
+    return talk([call(1, "voo_run", {"source": src, "files": FILES})])[1][0]["result"]
+for label, src, target in (
+    ("direct write to an existing absolute path", DECL + 't |> write("%s");\n' % keep, keep),
+    ("write through let", DECL + 'let x = t |> limit(1);\nx |> write("%s");\n' % newfile, newfile),
+    ("write as the second of two statements", DECL + 't |> limit(1);\nt |> write("%s");\n' % newfile, newfile),
+    ("write with a relative path that climbs out", DECL + 't |> write("../../../../../../..%s");\n' % newfile, newfile),
+):
+    r = runp(src)
+    check(r["isError"] is True and "refused" in r["content"][0]["text"], f"voo_run refuses a program with a write stage: {label}")
+check(open(keep).read() == "KEEP\n" and not os.path.exists(newfile), "no write stage created or changed a file outside the temp directory")
+r = runp(DECL + 't |> filter(a > 0) |> limit(1);\n')
+check(r["isError"] is False and r["content"][0]["text"] == "a\n1\n", "a program without a write stage still runs")
+r = talk([call(1, "voo_check", {"source": DECL + 't |> write("%s");\n' % newfile})])[1][0]["result"]
+check(r["isError"] is False and json.loads(r["content"][0]["text"])["ok"] is True and not os.path.exists(newfile), "voo_check still accepts a write program and writes nothing")
 p, o = talk([call(1, "voo_check", {"source": DECL, "files": {"t.csv": "a\n"}}), call(2, "voo_check", {"source": 5}), call(3, "voo_check", {}), call(4, "voo_run", {"source": DECL, "files": {"t.csv": 5}})])
 check(all(x["result"]["isError"] is True for x in o), "bad arguments give error results, not crashes")
 p, o = talk([rpc(1, "tools/call", {"name": "nope", "arguments": {"source": ""}}), rpc(2, "no/such"), "not json", {"id": 9}, rpc(3, "ping")])

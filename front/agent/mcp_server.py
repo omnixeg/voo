@@ -52,6 +52,13 @@ def call_tool(name, args):
         open(prog, "w", encoding="utf-8").write(args["source"])
         for n, body in files.items():
             open(os.path.join(d, n), "w", encoding="utf-8", newline="").write(body)
+        if name == "voo_run":
+            try:
+                pl = subprocess.run([BIN, "plan", prog], capture_output=True, text=True, timeout=TIMEOUT, cwd=d)
+            except (subprocess.TimeoutExpired, OSError) as e:
+                return text_result(f"cannot plan the program: {type(e).__name__}", True)
+            if any(l.lstrip().startswith("Write ") for l in pl.stdout.splitlines()):
+                return text_result("refused: the program contains a `write` stage. voo_run returns the result as text and never writes files; remove the `write` stage.", True)
         cmd = [BIN if a == "voo" else a.replace("{file}", prog) for a in tool["command"]]
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT, cwd=d)
