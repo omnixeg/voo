@@ -1451,3 +1451,45 @@ Reading: in the engine the 101k-key case gained about 2-5 ms of roughly 335 ms (
 Process note: the first attempt of this run aborted with "No space left on device" because `/tmp` (a 7.6 GB tmpfs) was full of scratch build exports from earlier verification runs. It produced no timings and was not counted. I removed two 2.3 GB fresh-export directories, whose results were already in the summary file, and reran the experiment unchanged with the same gate.
 
 Queue: no further string key-coding experiment is planned. Closing the group-by gap to DuckDB would need a different design (for example a parallel, morsel-driven aggregate), which is a rewrite and needs your go-ahead.
+
+## Parallel group numbering for a single key column: gate missed, reverted (2027-01-01)
+
+Question: can `aggregate` group a single null-free key column in parallel and keep results identical? The earlier parallel key-coding prototype (1.20x on 101k keys) merged local dictionaries serially. This design avoids that: rows are cut into chunks, each row goes to the partition that owns its key hash, each partition numbers its own groups while walking its rows in ascending row order, and the partition groups are concatenated before the existing per-group aggregation and the final sort by key. Group numbers differ from the serial path, but each group still lists its rows in ascending order and the output is sorted by key, so results should be bit-identical by construction. The serial path stayed in place for 1 thread, inputs under 4096 rows, null keys, several key columns and Wasm.
+
+The change was tried in the working tree (about 90 added lines in `front/src/exec.rs`) and reverted; a copy of the attempted file is in `/tmp/voo-verify`, not in the repo. Old binary built from committed bc22cd0, new from the modified tree, 1M rows, medians of 9 interleaved whole-process runs, two repetitions, output hashes compared.
+
+Gate, fixed before the run: at 8 threads, string group-by on 101k keys at least 1.25x faster; at 8 threads the other three cases, and at 1 and 2 threads all four cases, at most 1.05x slower (old/new >= 0.95); identical output; both repetitions; the existing `group_diff` suite passing on the new binary. Result: **FAIL**. Run output (copied, not saved in the repo; old/new, so above 1 means the new build is faster):
+
+```
+rep 1 T=8 string group-by (101k keys)    old 217.1 ms  new 165.1 ms  1.31x  ok
+rep 1 T=8 string group-by (1000 keys)    old  93.0 ms  new  89.7 ms  1.04x  ok
+rep 1 T=8 string group-by (~1M unique)   old 749.0 ms  new 640.2 ms  1.17x  ok
+rep 1 T=8 int group-by (1000 groups)     old  70.8 ms  new  77.2 ms  0.92x  MISS
+rep 1 T=2 string group-by (101k keys)    old 246.3 ms  new 211.3 ms  1.17x  ok
+rep 1 T=2 string group-by (1000 keys)    old 127.4 ms  new 133.8 ms  0.95x  ok
+rep 1 T=2 string group-by (~1M unique)   old 802.5 ms  new 751.1 ms  1.07x  ok
+rep 1 T=2 int group-by (1000 groups)     old 109.3 ms  new 115.6 ms  0.95x  MISS
+rep 1 T=1 string group-by (101k keys)    old 283.6 ms  new 276.3 ms  1.03x  ok
+rep 1 T=1 string group-by (1000 keys)    old 165.2 ms  new 162.7 ms  1.01x  ok
+rep 1 T=1 string group-by (~1M unique)   old 919.9 ms  new 902.1 ms  1.02x  ok
+rep 1 T=1 int group-by (1000 groups)     old 152.0 ms  new 142.4 ms  1.07x  ok
+rep 2 T=8 string group-by (101k keys)    old 204.1 ms  new 166.3 ms  1.23x  MISS
+rep 2 T=8 string group-by (1000 keys)    old  94.7 ms  new  87.7 ms  1.08x  ok
+rep 2 T=8 string group-by (~1M unique)   old 832.5 ms  new 680.5 ms  1.22x  ok
+rep 2 T=8 int group-by (1000 groups)     old  76.4 ms  new  78.8 ms  0.97x  ok
+rep 2 T=2 string group-by (101k keys)    old 244.5 ms  new 211.5 ms  1.16x  ok
+rep 2 T=2 string group-by (1000 keys)    old 124.3 ms  new 126.8 ms  0.98x  ok
+rep 2 T=2 string group-by (~1M unique)   old 856.2 ms  new 745.5 ms  1.15x  ok
+rep 2 T=2 int group-by (1000 groups)     old 106.4 ms  new 112.4 ms  0.95x  MISS
+rep 2 T=1 string group-by (101k keys)    old 286.0 ms  new 278.5 ms  1.03x  ok
+rep 2 T=1 string group-by (1000 keys)    old 170.8 ms  new 165.7 ms  1.03x  ok
+rep 2 T=1 string group-by (~1M unique)   old 897.7 ms  new 913.8 ms  0.98x  ok
+rep 2 T=1 int group-by (1000 groups)     old 145.8 ms  new 142.8 ms  1.02x  ok
+group_diff seeds 1 and 2 on the new binary: 26 of 26 passed each
+```
+
+The "ok" on some 0.95x lines is the script rounding: 109.3/115.6 is 0.946 and 106.4/112.4 is 0.947, both just under the limit.
+
+Reading: the intended case gained 1.23x-1.31x at 8 threads, consistent across both repetitions but below the 1.25x bar once, and the int group-by (which has only 1,000 groups, so partitioning is pure overhead) got about 3-8% slower at 8 and 2 threads. The cause of the int slowdown is not investigated; partition overhead is my guess. Nothing was built or kept.
+
+What this says about the gap to DuckDB: at 8 threads the string group-by took about 154 ms of which about 66 ms was load and other stages and about 77 ms was `aggregate` (profile above). Going from 1.2x-1.3x means the new build would be near 125 ms, against DuckDB at about 63 ms (laptop table above), so the ratio would move from about 2.5x to about 2x, still slower. This is my arithmetic from the earlier profile, not a measurement of the new build against DuckDB. A result that beats DuckDB here would need the load and the other stages to get faster too, so it is a larger redesign than this one stage.
