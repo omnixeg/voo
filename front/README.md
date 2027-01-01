@@ -32,7 +32,7 @@ Stages: `filter sort limit select mutate group agg write` (`mutate(total: amount
 `cargo test`, plus the scripts in `tests/*.py` (they need a Python environment with duckdb, polars, pyarrow, numpy and pandas).
 
 ## Limits
-CSV, or Parquet in a build with `--features parquet` (see below). An empty numeric or bool field is null (nulls sort last, aggregates ignore them); an empty string field stays an empty string. Quoted fields may contain newlines. Sort and grouping are single-threaded. No general speed advantage over DuckDB is established.
+CSV, or Parquet in a build with `--features parquet` (see below). An empty numeric or bool field is null (nulls sort last, aggregates ignore them); an empty string field stays an empty string. Quoted fields may contain newlines. Sort runs in parallel on large inputs. Grouping runs in parallel only in the fused case (one integer or string key directly over a CSV scan, with `count`, `sum`, `min` or `max` over integer columns, at 2 or more threads, no empty integer fields, no quotes); every other grouping is single-threaded. No general speed advantage over DuckDB is established: it is faster on integer group-by at 8 threads and integer sort at 1 thread, and slower on string group-by, string sort at 8 threads and the `contains` filter (`docs/PHASE2.md`).
 
 ## Other builds
 - `cargo build --features parquet` reads `.parquet` tables (snappy or uncompressed); `--features parquet-zstd` also reads zstd (needs a C compiler). `build_wasm_zstd.sh` builds a `wasm32-wasip1` version using `zig cc` from the `ziglang` pip package.
