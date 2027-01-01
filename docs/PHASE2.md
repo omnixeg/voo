@@ -1395,3 +1395,11 @@ Setup: Colab CPU VM, Xeon 2.2 GHz, 2 cores (`os.cpu_count()` = 2), DuckDB 1.3.2 
 What it shows: voo is slower on string group-by and the `contains` filter, as on the laptop. It is ahead on string sort at both thread counts and on int group-by at 2 threads; int sort is a tie; int group-by at 1 thread (0.91x) is at the edge of the 10-20% run-to-run noise seen on the laptop (noise on this VM was not measured).
 
 What it does not show: DuckDB's string sort here takes 2.6-2.9 s, far slower than on the laptop (about 0.8 s at 1 thread with DuckDB 2.0.1), where voo only tied. The machine and the DuckDB version both changed, and I cannot separate them, so the 0.42x is not evidence that voo beats DuckDB at string sort. voo's own int group-by was slower at 2 threads (312.5 ms) than at 1 thread (215.7 ms), which I cannot explain (noise on a shared 2-vCPU VM is one possibility, untested). Nothing here supports "100x".
+
+## Huge-page allocator: the 2 MiB alignment path is now tested (2027-01-01)
+
+The earlier note said the 2 MiB alignment path of `front/src/hugealloc.rs` was untested. A seeded-bug check confirmed it: changing the alignment from 2 MiB to 4096 in `map_large` left all four allocator tests passing. My guess, not verified, is that this kernel already returns 2 MiB-aligned addresses for large anonymous mappings, so the real `mmap` never needs the trimming code.
+
+Change: the alignment arithmetic moved into a pure function, `trim_plan(raw) -> (start, head, tail)`, and a new test `trim_plan_aligns_and_accounts_for_every_byte` feeds it five synthetic misaligned addresses. It checks that `start` is 2 MiB aligned, that `head + len + tail` equals the whole mapping, and that at most one 2 MiB block is trimmed per side. Behaviour is meant to be unchanged; the two `munmap` calls use the same values as before.
+
+Checks: with the change the allocator tests pass (5 of 5). Two seeded bugs each make the new test fail: aligning to 4096, and a tail that is 4096 bytes too long. Clippy is clean and the full Rust suite passes. The new test covers the arithmetic only. It does not show that the kernel accepts the resulting `munmap` ranges on a misaligned mapping, and that part is still untested.

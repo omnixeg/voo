@@ -72,6 +72,13 @@ fn span(size: usize) -> usize {
     size.next_multiple_of(HUGE)
 }
 
+// Inside a mapping of len + HUGE bytes at `raw`: (start of the 2 MiB-aligned block, bytes to unmap before it, bytes to unmap after it).
+fn trim_plan(raw: usize) -> (usize, usize, usize) {
+    let start = raw.next_multiple_of(HUGE);
+    let head = start - raw;
+    (start, head, HUGE - head)
+}
+
 // Maps span(size) zeroed bytes aligned to 2 MiB; the excess from the aligned over-allocation is unmapped again.
 unsafe fn map_large(size: usize) -> *mut u8 {
     let len = span(size);
@@ -80,12 +87,10 @@ unsafe fn map_large(size: usize) -> *mut u8 {
     if raw as usize == MAP_FAILED {
         return null_mut();
     }
-    let start = (raw as usize).next_multiple_of(HUGE);
-    let head = start - raw as usize;
+    let (start, head, tail) = trim_plan(raw as usize);
     if head > 0 {
         munmap(raw, head);
     }
-    let tail = total - head - len;
     if tail > 0 {
         munmap((start + len) as *mut u8, tail);
     }
@@ -160,6 +165,18 @@ mod tests {
         assert!(parse_enabled(b"[always] madvise never\n"));
         assert!(!parse_enabled(b"always madvise [never]\n"));
         assert!(!parse_enabled(b"always madvise [never]"));
+    }
+
+    #[test]
+    fn trim_plan_aligns_and_accounts_for_every_byte() {
+        let len = 4 * HUGE;
+        for raw in [HUGE, HUGE + 4096, HUGE + 4096 * 511, 7 * HUGE + 4096, 3 * HUGE - 4096] {
+            let (start, head, tail) = trim_plan(raw);
+            assert_eq!(start % HUGE, 0, "start of {raw:#x} is 2 MiB aligned");
+            assert_eq!(start, raw + head, "head reaches the aligned start");
+            assert_eq!(head + len + tail, len + HUGE, "every byte is kept or trimmed");
+            assert!(head < HUGE && tail <= HUGE, "at most one 2 MiB block is trimmed per side");
+        }
     }
 
     #[test]
