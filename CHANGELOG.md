@@ -21,6 +21,9 @@ All notable changes to Voo are recorded here, newest first. Format: Keep a Chang
 ### Tests
 - `hugealloc`: the 2 MiB alignment arithmetic is now a pure function (`trim_plan`) with a test on synthetic misaligned addresses. Before this, a seeded bug (aligning to 4096) passed every allocator test. The kernel-side `munmap` of the trimmed ranges on a misaligned mapping is still untested. See `docs/PHASE2.md`.
 
+### Changed
+- Checker: a single `=` inside a call now gets a note and a `MaybeIncorrect` suggested fix: `==` in `filter`, `:` in `mutate` and `agg`, a generic note elsewhere. The code `E0100` and the message are unchanged and `check --fix` does not apply it. New test `front/tests/eq_hint.py` and fixtures `i40`/`i41`. See `docs/PHASE2.md`.
+
 ### Added
 - `front/web/`: a JavaScript package skeleton (`package.json`, `build.sh`, `index.mjs` exporting `check` and `runFiles`, `test.mjs`, README) over the jco-transpiled component. `node test.mjs <native voo>` passes 9 of 9 checks in Node (equal to native disk runs, missing file, `write` refused, diagnostics). Not published; it is part of the fresh-export script (built from the fresh component); no browser, bundler or worker test for the package itself.
 - Mixed sort directions: `sort(region, desc(price))` and `asc(col)` give a key its own direction; `desc: true` still applies to every unwrapped key, so existing programs are unchanged (`sortmix_diff.py`: 48 checks per seed against a Python oracle and the pre-change binary; 3 new invalid and 1 new valid fixtures). The syntax is my proposal, recorded in `docs/DECISIONS.md` for you to accept or change. With the README documenting it, a small model got the mixed-direction task right 12 of 12 times, but the README's example is nearly that task's answer, so that alone is weak evidence (0 of 24 before); a second task over different columns (`qty` ascending, `price` descending) also scored 12 of 12.

@@ -53,7 +53,7 @@ All of these except `VOO_LAZY_VALIDATE` and `VOO_PQ_SKIP` change speed only, nev
 ## Common mistakes
 
 - Every statement ends with `;`, including the last one.
-- Equality is `==` (a single `=` is an error): `t |> filter(region == "north");`
+- Equality is `==` (a single `=` is an error, and `check --json` suggests the fix): `t |> filter(region == "north");`. Naming an output column uses `:`, not `=`: `mutate(total: price * qty)`.
 - Aggregates need a name: `t |> agg(r: corr(qty, price));` and `t |> group(region) |> agg(total: sum(qty));`
 - One `sort` takes all keys. The option `desc: true` applies to every key that is not wrapped: `t |> sort(region, price, desc: true);` sorts both keys descending. For mixed directions wrap a key: `t |> sort(region, desc(price));` is region ascending, price descending (`asc(col)` also exists). There is no `region asc` syntax, and a second `sort` re-sorts everything by its own keys instead of adding a key.
 

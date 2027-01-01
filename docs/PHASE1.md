@@ -6,7 +6,7 @@ Status: partial. Lives in `front/`, a separate crate (own workspace). It does no
 - Lexer, recursive-descent parser with error recovery, typed checker, lazy plan IR, `voo check [--json] [--fix]`, `voo plan`. Grammar: `front/grammar/voo.ebnf`.
 - Diagnostics: stable codes (E0001 E0002 E0003 E0100 E0101 E0200 E0201 E0202 E0203 E0204 E0205 E0206 E0207 E0208 E0209 E0210 ), byte and line/column spans, notes, and fixes marked MachineApplicable or MaybeIncorrect. `--fix` applies only MachineApplicable fixes.
 - `voo plan` prints the operator tree top-down.
-- Tests: 22 valid and 33 invalid fixtures (each invalid file declares its expected codes), fix round-trip, JSON shape, caret alignment, and a deterministic fuzz test of about 4,000 mutated inputs through every public path (no panics). Run `cd front && cargo test`. A mutation check confirmed a wrong expected code makes the test fail.
+- Tests: 22 valid and 33 invalid fixtures (update 2027-01-01: the directories now hold more, see `front/tests/valid` and `front/tests/invalid`) (each invalid file declares its expected codes), fix round-trip, JSON shape, caret alignment, and a deterministic fuzz test of about 4,000 mutated inputs through every public path (no panics). Run `cd front && cargo test`. A mutation check confirmed a wrong expected code makes the test fail.
 
 ## Exit criterion (plan phase 1)
 - Met: all 5 benchmark workloads parse and type-check (`tests/valid/bench_w*.voo`); a seeded multi-error file reports every error in one pass with codes and applicability (`i15`).
