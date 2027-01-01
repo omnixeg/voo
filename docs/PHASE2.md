@@ -1493,3 +1493,19 @@ The "ok" on some 0.95x lines is the script rounding: 109.3/115.6 is 0.946 and 10
 Reading: the intended case gained 1.23x-1.31x at 8 threads, consistent across both repetitions but below the 1.25x bar once, and the int group-by (which has only 1,000 groups, so partitioning is pure overhead) got about 3-8% slower at 8 and 2 threads. The cause of the int slowdown is not investigated; partition overhead is my guess. Nothing was built or kept.
 
 What this says about the gap to DuckDB: at 8 threads the string group-by took about 154 ms of which about 66 ms was load and other stages and about 77 ms was `aggregate` (profile above). Going from 1.2x-1.3x means the new build would be near 125 ms, against DuckDB at about 63 ms (laptop table above), so the ratio would move from about 2.5x to about 2x, still slower. This is my arithmetic from the earlier profile, not a measurement of the new build against DuckDB. A result that beats DuckDB here would need the load and the other stages to get faster too, so it is a larger redesign than this one stage.
+
+## Profile of the CSV load after the parallel read and merge (throwaway export of 6af9614 with stage timers, 2027-01-01)
+
+The earlier load profile in this file (63.8 MB file, file read 29.1 ms and chunk merge 23.2 ms as serial steps) predates the parallel read and the parallel chunk merge, so it no longer describes the code. Method: a throwaway export of HEAD outside the repo with timers printed to stderr (the repo code has no timers); 1M rows, columns `s` (101k mixed string keys), `g`, `k`; 44,531,761-byte file; 1 run discarded, medians of 11; times in ms. The file has the same shape as the one in `bench/vs_duck.py` but a different random seed, and it is not the 63.8 MB file of the older profile, so the old and new tables are not directly comparable and I do not attribute the change to any one commit. "File read + UTF-8" is derived as the whole load minus the time measured inside `load_text`, so it includes everything in `load` before that call.
+
+| Step | `k,g` 1 thread | `k,g` 8 threads | `s` 1 thread | `s` 8 threads |
+|---|---|---|---|---|
+| file read + UTF-8 check | 15.1 | 10.7 | 16.0 | 10.5 |
+| header + split into ranges | 3.7 | 4.8 | 3.6 | 4.1 |
+| parse | 71.5 | 21.1 | 61.6 | 23.5 |
+| merge chunks | 0.1 | 4.3 | 0.1 | 6.0 |
+| finish columns | 0.0 | 0.1 | 0.0 | 0.0 |
+| outside the load (startup, limit, output) | 3.5 | 3.2 | 3.6 | 4.0 |
+| whole process | 94.0 | 44.2 | 84.9 | 48.1 |
+
+Reading: at 8 threads the parse is about half of the load (21.1 of 44.2 ms for `k,g`). Even if every other stage took no time, the load would only fall from about 44 ms to about 21 ms. The split (4.1-4.8 ms) is serial; which parts of the file read are parallel was not measured here. The load alone (44.2 ms and 48.1 ms) is about as long as DuckDB's whole int group-by (33.8 ms) and close to its whole string group-by (63.5 ms) at 8 threads in the laptop table above, which used a file of the same shape but a different seed. DuckDB reads and aggregates in one pass, while voo builds the whole table and then aggregates it, so this points at fusing parse and aggregate as the way to close the group-by gap, not at a faster standalone load. That is an inference from these numbers, not something I have tested. Figures were copied from run output, not saved in the repo.
