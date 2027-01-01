@@ -66,5 +66,5 @@ All of these except `VOO_LAZY_VALIDATE` and `VOO_PQ_SKIP` change speed only, nev
 ## Performance notes
 
 - On Linux (x86_64 and aarch64) the `voo` binary uses a global allocator that maps buffers of 4 MiB or more with `MADV_HUGEPAGE`. It probes once whether transparent huge pages are usable and otherwise uses the system allocator. It is not used by the Python library, the Arrow C export or Wasm builds.
-- Measured numbers, their noise and every experiment that failed are in `../docs/PHASE2.md`; the current comparison with DuckDB is in the last DuckDB section there. Voo is slower than DuckDB on group-by and on the `contains` filter.
+- Measured numbers, their noise and every experiment that failed are in `../docs/PHASE2.md`; the current laptop comparison with DuckDB is in the section "DuckDB comparison at 1 and 8 threads, re-measured at 847f45f" (the two Colab sections after it are a different machine and DuckDB version). Voo is slower than DuckDB on group-by and on the `contains` filter.
 
