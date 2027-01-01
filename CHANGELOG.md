@@ -17,6 +17,7 @@ All notable changes to Voo are recorded here, newest first. Format: Keep a Chang
 - `bench/vs_duck.py` (voo against DuckDB on five queries, `BENCH_T` sets the thread count).
 
 ### Changed
+- Docs: `docs/STATUS.md` stale claims corrected (parallel sort exists, push settled, old ratios flagged); `front/README.md` gains "Web and in-memory use" and "Performance notes" sections.
 - `front/README.md` gains a "Common mistakes" section (statement `;`, `==`, named aggregates, one `sort` with one `desc` for all keys; mixed sort directions are not supported). A draft of it raised a small model's correct answers on three tasks from 8 to 13 of 24 and cut invalid ones from 15 to 4; the final wording was not re-measured.
 - The `voo` binary on Linux uses a huge-page allocator for buffers of 4 MiB or more (`MADV_HUGEPAGE`): 1M-row int sort 1.64x-1.68x faster at 1 thread and 1.99x-2.12x at 8 threads, 8-thread load 1.28x-1.33x, string group-by 1.53x-1.54x, no case slower, peak memory unchanged. Measured with THP set to `madvise`; it was up to 1.10x slower than the system allocator when THP was disabled, so it now probes once and falls back to the system allocator when THP is unusable (with THP disabled per process: at most 1.03x slower, three repetitions); the 2 MiB alignment path is untested.
 - Integer sorts whose keys span less than 2^32 use 8-byte (key, row) pairs and only the radix passes the span needs: int sort 1.11x-1.12x faster at 1 thread; wider keys use the old path.

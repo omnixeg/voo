@@ -56,3 +56,15 @@ All of these except `VOO_LAZY_VALIDATE` and `VOO_PQ_SKIP` change speed only, nev
 - Equality is `==` (a single `=` is an error): `t |> filter(region == "north");`
 - Aggregates need a name: `t |> agg(r: corr(qty, price));` and `t |> group(region) |> agg(total: sum(qty));`
 - One `sort` takes all keys. The option `desc: true` applies to every key that is not wrapped: `t |> sort(region, price, desc: true);` sorts both keys descending. For mixed directions wrap a key: `t |> sort(region, desc(price));` is region ascending, price descending (`asc(col)` also exists). There is no `region asc` syntax, and a second `sort` re-sorts everything by its own keys instead of adding a key.
+
+## Web and in-memory use
+
+- `voo_front::run_in_memory(source, files)` runs a program on file contents passed in memory (a map from the path as written in `from "..."` to the file text). The disk is never read or written: a file that is not listed is an error, and `write` and Parquet input are refused.
+- The WIT component exports it as `run-files(source, files)` next to `check` and `run`. `web/` is a small JavaScript package over the component transpiled with `jco` (`web/build.sh`, `node web/test.mjs <native voo>`); it is not published. The component must be rebuilt after every engine change.
+- Tried so far: Node and headless Chrome 158 on a 5-row input and on 1M rows (`tests/browser_chrome.sh`, `tests/jco_node.mjs`). Not tried: other browsers, workers, bundlers, files larger than the 1M-row test.
+
+## Performance notes
+
+- On Linux (x86_64 and aarch64) the `voo` binary uses a global allocator that maps buffers of 4 MiB or more with `MADV_HUGEPAGE`. It probes once whether transparent huge pages are usable and otherwise uses the system allocator. It is not used by the Python library, the Arrow C export or Wasm builds.
+- Measured numbers, their noise and every experiment that failed are in `../docs/PHASE2.md`; the current comparison with DuckDB is in the last DuckDB section there. Voo is slower than DuckDB on group-by and on the `contains` filter.
+
