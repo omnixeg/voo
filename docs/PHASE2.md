@@ -1508,4 +1508,51 @@ The earlier load profile in this file (63.8 MB file, file read 29.1 ms and chunk
 | outside the load (startup, limit, output) | 3.5 | 3.2 | 3.6 | 4.0 |
 | whole process | 94.0 | 44.2 | 84.9 | 48.1 |
 
-Reading: at 8 threads the parse is about half of the load (21.1 of 44.2 ms for `k,g`). Even if every other stage took no time, the load would only fall from about 44 ms to about 21 ms. The split (4.1-4.8 ms) is serial; which parts of the file read are parallel was not measured here. The load alone (44.2 ms and 48.1 ms) is about as long as DuckDB's whole int group-by (33.8 ms) and close to its whole string group-by (63.5 ms) at 8 threads in the laptop table above, which used a file of the same shape but a different seed. DuckDB reads and aggregates in one pass, while voo builds the whole table and then aggregates it, so this points at fusing parse and aggregate as the way to close the group-by gap, not at a faster standalone load. That is an inference from these numbers, not something I have tested. Figures were copied from run output, not saved in the repo.
+Reading: at 8 threads the parse is about half of the load (21.1 of 44.2 ms for `k,g`). Even if every other stage took no time, the load would only fall from about 44 ms to about 21 ms. The split (4.1-4.8 ms) is serial; which parts of the file read are parallel was not measured here. The load alone (44.2 ms and 48.1 ms) is about as long as DuckDB's whole int group-by (33.8 ms) and close to its whole string group-by (63.5 ms) at 8 threads in the laptop table above, which used a file of the same shape but a different seed. DuckDB reads and aggregates in one pass, while voo builds the whole table and then aggregates it, so this points at fusing parse and aggregate as the way to close the group-by gap, not at a faster standalone load. That is an inference from these numbers, not something I have tested. (Update 2027-01-01: tested in the section below; it gave only 1.09x-1.13x on int group-by at 8 threads, so this inference was too optimistic.) Figures were copied from run output, not saved in the repo.
+
+## Fused CSV parse and group-by: gate missed, reverted (2027-01-01)
+
+Question: the load profile above suggested fusing parse and aggregate, as DuckDB does, instead of building the whole table first. The change tried: for a group-by directly over a CSV scan, each parsed chunk is aggregated on its own thread with the existing serial `aggregate` as a partial aggregate, and the partial results are combined by a second `aggregate` (count becomes a sum of counts; sum, min and max combine with themselves). It was used only when the answer is provably identical to the serial path: one key column that is not a float, no nulls, count/sum/min/max over integer columns, an i64 sum that cannot overflow in any order, and a key with few distinct values (a sample of the first chunk). Anything else, and any failure, took the serial path on the same parsed chunks. About 160 lines in `front/src/exec.rs`, tried in the working tree and reverted; a copy of the attempted file is in `/tmp/voo-verify`, not in the repo. Old binary built from committed dc10b75, new from the modified tree, 1M rows, medians of 9 interleaved whole-process runs, two repetitions, output hashes compared.
+
+Gate, fixed before the run: at 8 threads, int group-by (count+sum), int group-by (four aggregates) and string group-by on 1,000 keys at least 1.25x faster; string group-by on 101k keys and on about 1M unique keys at most 1.05x slower; at 1 and 2 threads all five cases at most 1.05x slower (old/new >= 0.95); identical output; both repetitions; `group_diff` passing on the new binary. Result: **FAIL**. Run output (copied from `/tmp/voo-verify/exp_fuse_out.txt`, not saved in the repo; old/new, so above 1 means the new build is faster):
+
+```
+rep 1 T=8 int group-by (1000 groups, count+sum)  old   74.7 ms  new   67.5 ms  1.11x  need >= 1.25  identical: True  MISS
+rep 1 T=8 int group-by (1000 groups, 4 aggs)     old   84.0 ms  new   77.1 ms  1.09x  need >= 1.25  identical: True  MISS
+rep 1 T=8 string group-by (1000 keys)            old   93.4 ms  new   73.1 ms  1.28x  need >= 1.25  identical: True  ok
+rep 1 T=8 string group-by (101k keys)            old  210.6 ms  new  209.0 ms  1.01x  need >= 0.95  identical: True  ok
+rep 1 T=8 string group-by (~1M unique)           old  759.3 ms  new  790.8 ms  0.96x  need >= 0.95  identical: True  ok
+rep 1 T=2 int group-by (1000 groups, count+sum)  old  109.0 ms  new  110.8 ms  0.98x  need >= 0.95  identical: True  ok
+rep 1 T=2 int group-by (1000 groups, 4 aggs)     old  114.0 ms  new  115.5 ms  0.99x  need >= 0.95  identical: True  ok
+rep 1 T=2 string group-by (1000 keys)            old  129.1 ms  new  122.2 ms  1.06x  need >= 0.95  identical: True  ok
+rep 1 T=2 string group-by (101k keys)            old  239.0 ms  new  245.1 ms  0.98x  need >= 0.95  identical: True  ok
+rep 1 T=2 string group-by (~1M unique)           old  881.9 ms  new  918.5 ms  0.96x  need >= 0.95  identical: True  ok
+rep 1 T=1 int group-by (1000 groups, count+sum)  old  153.7 ms  new  152.2 ms  1.01x  need >= 0.95  identical: True  ok
+rep 1 T=1 int group-by (1000 groups, 4 aggs)     old  154.9 ms  new  151.1 ms  1.03x  need >= 0.95  identical: True  ok
+rep 1 T=1 string group-by (1000 keys)            old  164.4 ms  new  160.5 ms  1.02x  need >= 0.95  identical: True  ok
+rep 1 T=1 string group-by (101k keys)            old  305.9 ms  new  286.9 ms  1.07x  need >= 0.95  identical: True  ok
+rep 1 T=1 string group-by (~1M unique)           old  925.5 ms  new  959.2 ms  0.96x  need >= 0.95  identical: True  ok
+rep 2 T=8 int group-by (1000 groups, count+sum)  old   76.4 ms  new   70.2 ms  1.09x  need >= 1.25  identical: True  MISS
+rep 2 T=8 int group-by (1000 groups, 4 aggs)     old   80.5 ms  new   71.4 ms  1.13x  need >= 1.25  identical: True  MISS
+rep 2 T=8 string group-by (1000 keys)            old   89.8 ms  new   73.5 ms  1.22x  need >= 1.25  identical: True  MISS
+rep 2 T=8 string group-by (101k keys)            old  207.0 ms  new  204.2 ms  1.01x  need >= 0.95  identical: True  ok
+rep 2 T=8 string group-by (~1M unique)           old  790.1 ms  new  762.0 ms  1.04x  need >= 0.95  identical: True  ok
+rep 2 T=2 int group-by (1000 groups, count+sum)  old  106.9 ms  new  106.1 ms  1.01x  need >= 0.95  identical: True  ok
+rep 2 T=2 int group-by (1000 groups, 4 aggs)     old  115.6 ms  new  111.6 ms  1.04x  need >= 0.95  identical: True  ok
+rep 2 T=2 string group-by (1000 keys)            old  125.7 ms  new  116.8 ms  1.08x  need >= 0.95  identical: True  ok
+rep 2 T=2 string group-by (101k keys)            old  247.3 ms  new  236.2 ms  1.05x  need >= 0.95  identical: True  ok
+rep 2 T=2 string group-by (~1M unique)           old  844.6 ms  new  865.0 ms  0.98x  need >= 0.95  identical: True  ok
+rep 2 T=1 int group-by (1000 groups, count+sum)  old  150.7 ms  new  143.4 ms  1.05x  need >= 0.95  identical: True  ok
+rep 2 T=1 int group-by (1000 groups, 4 aggs)     old  155.5 ms  new  152.0 ms  1.02x  need >= 0.95  identical: True  ok
+rep 2 T=1 string group-by (1000 keys)            old  164.3 ms  new  156.9 ms  1.05x  need >= 0.95  identical: True  ok
+rep 2 T=1 string group-by (101k keys)            old  280.9 ms  new  278.7 ms  1.01x  need >= 0.95  identical: True  ok
+rep 2 T=1 string group-by (~1M unique)           old  871.5 ms  new  913.3 ms  0.95x  need >= 0.95  identical: True  ok
+group_diff seed 1: PASS=26 FAIL=0
+group_diff seed 2: PASS=26 FAIL=0
+```
+
+Reading: output was identical in every case and `group_diff` passed on both seeds, so the change is correct as far as these tests see. It is not fast enough. At 8 threads the two int cases gained 1.09x-1.13x against a 1.25x bar, and the 1,000-key string case was 1.28x in repetition 1 and 1.22x in repetition 2. The 101k-key and 1M-unique cases were not the target and stayed within the allowed slowdown (0.96x-1.04x at 8 threads). The whole-process 8-thread int group-by is about 70-80 ms, of which the earlier profile puts file read, split, parse and startup at roughly 40 ms; those steps are unchanged by fusing.
+
+In hindsight the bar was close to the ceiling. Using figures from two different profiles (aggregate about 13 ms and the chunk merge about 4 ms, against a whole process of about 75 ms), removing both stages entirely would give about 1.3x at best. That is my arithmetic from profiles taken at different commits, not a measurement, and it means a 1.25x bar could only be met if fusing removed almost all of that work. I did not loosen the gate after seeing the result.
+
+What this says about the gap to DuckDB: most of the remaining 8-thread time for an int group-by is the file read, the range split, the parse and process startup, which together are already about the size of DuckDB's whole query (33.8 ms at 8 threads in the laptop table). Closing the gap would need a much faster parse. The one parser prototype tried so far (hand-written integer parser) was 0.87x, i.e. slower. No further single-stage experiment is planned; I have no measured idea that would make the load several times faster.
