@@ -40,7 +40,7 @@ check(text(o[0]).rstrip().endswith("t |> limit(1);"), "voo_fix: inserts the miss
 check(text(o[1]).rstrip().endswith("t |> filter(a = 1);"), "voo_fix: does not apply a MaybeIncorrect fix")
 p, o = talk([call(1, "voo_run", {"source": DECL + 't |> filter(a >= 2);\n', "files": {"t.csv": "a\n1\n2\n3\n"}}), call(2, "voo_run", {"source": DECL + 't |> filter(a >= 2);\n'})])
 check(text(o[0]) == "a\n2\n3\n" and o[0]["result"]["isError"] is False, "voo_run: attached files are used and the rows come back")
-check(o[1]["result"]["isError"] is True and "runtime error" in text(o[1]) and "/tmp" not in text(o[1]), "voo_run: a missing file is an error result without a host path")
+check(o[1]["result"]["isError"] is True and "not passed in `files`" in text(o[1]) and "/tmp" not in text(o[1]), "voo_run: a program whose file was not passed is refused with an error result and no host path")
 import tempfile
 sent_dir = tempfile.mkdtemp(prefix="voo-mcp-sentinel-")
 sentinel = os.path.join(sent_dir, "target.csv")
@@ -70,6 +70,24 @@ r = runp(DECL + 't |> filter(a > 0) |> limit(1);\n')
 check(r["isError"] is False and r["content"][0]["text"] == "a\n1\n", "a program without a write stage still runs")
 r = talk([call(1, "voo_check", {"source": DECL + 't |> write("%s");\n' % newfile})])[1][0]["result"]
 check(r["isError"] is False and json.loads(r["content"][0]["text"])["ok"] is True and not os.path.exists(newfile), "voo_check still accepts a write program and writes nothing")
+rdir = tempfile.mkdtemp(prefix="voo-mcp-read-")
+secret = os.path.join(rdir, "secret.csv")
+open(secret, "w").write("a\nSECRET\n")
+def reads(path, files=None):
+    src = 'table t(a: str) from "%s";\nt |> limit(1);\n' % path
+    r = talk([call(1, "voo_run", {"source": src, "files": files or {}})])[1][0]["result"]
+    return r
+for label, path in (("an absolute path", secret), ("a climbing path", "../../../../../../.." + secret), ("a nested path", "sub/secret.csv"), ("a plain name that was not passed in files", "secret.csv"), ("a name with an escaped quote that was not passed", 'a\\"b.csv')):
+    r = reads(path)
+    check(r["isError"] is True and "refused" in r["content"][0]["text"] and "SECRET" not in r["content"][0]["text"], f"voo_run refuses to read {label}, and the planted secret is not returned")
+r = reads("a.csv", {"a.csv": "a\nhello\n"})
+check(r["isError"] is False and r["content"][0]["text"] == "a\nhello\n", "a plain name that was passed in files is read")
+two = 'table t(a: i64) from "t.csv";\ntable u(a: i64) from "u.csv";\nt |> limit(1);\nu |> limit(1);\n'
+r = talk([call(1, "voo_run", {"source": two, "files": {"t.csv": "a\n1\n", "u.csv": "a\n2\n"}})])[1][0]["result"]
+check(r["isError"] is False and "1" in r["content"][0]["text"] and "2" in r["content"][0]["text"], "two tables reading two attached files both run")
+unused = 'table t(a: i64) from "t.csv";\ntable u(a: i64) from "%s";\nt |> limit(1);\n' % secret
+r = talk([call(1, "voo_run", {"source": unused, "files": {"t.csv": "a\n3\n"}})])[1][0]["result"]
+check(r["isError"] is False and r["content"][0]["text"] == "a\n3\n" and "SECRET" not in r["content"][0]["text"], "an unused declared table with a hostile path is neither read nor refused")
 p, o = talk([call(1, "voo_check", {"source": DECL, "files": {"t.csv": "a\n"}}), call(2, "voo_check", {"source": 5}), call(3, "voo_check", {}), call(4, "voo_run", {"source": DECL, "files": {"t.csv": 5}})])
 check(all(x["result"]["isError"] is True for x in o), "bad arguments give error results, not crashes")
 p, o = talk([rpc(1, "tools/call", {"name": "nope", "arguments": {"source": ""}}), rpc(2, "no/such"), "not json", {"id": 9}, rpc(3, "ping")])

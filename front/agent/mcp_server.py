@@ -23,6 +23,9 @@ def tool_list():
 def text_result(text, is_error=False):
     return {"content": [{"type": "text", "text": text}], "isError": is_error}
 
+import re
+SCAN = re.compile(r'^\s*-> Scan \S+ from "((?:[^"\\]|\\.)*)" \[')
+
 def bad_name(n):
     return (not isinstance(n, str)) or n == "" or len(n) > 100 or "/" in n or "\\" in n or n.startswith(".") or "\x00" in n
 
@@ -59,6 +62,14 @@ def call_tool(name, args):
                 return text_result(f"cannot plan the program: {type(e).__name__}", True)
             if any(l.lstrip().startswith("Write ") for l in pl.stdout.splitlines()):
                 return text_result("refused: the program contains a `write` stage. voo_run returns the result as text and never writes files; remove the `write` stage.", True)
+            for l in pl.stdout.splitlines():
+                m = SCAN.match(l)
+                if not m and "-> Scan " in l:
+                    return text_result("refused: the plan has a table scan that could not be read safely.", True)
+                if m:
+                    path = m.group(1).replace('\\"', '"').replace("\\\\", "\\")
+                    if bad_name(path) or path not in files:
+                        return text_result(f"refused: the program reads {path!r}, which was not passed in `files`. voo_run only reads files given in `files`, by plain name.", True)
         cmd = [BIN if a == "voo" else a.replace("{file}", prog) for a in tool["command"]]
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT, cwd=d)
