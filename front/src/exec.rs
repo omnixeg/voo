@@ -1666,6 +1666,376 @@ fn agg_col_plain(t: &Table, s: &AggSpec, groups: &[&[usize]]) -> Result<Col, Str
     }
 }
 
+// Fused CSV scan and group-by for one integer key column: every thread parses its byte range and aggregates straight into its own
+// hash table; the tables are merged and the groups sorted by key. Used only when the answer is provably the one the general path
+// gives: one u32/u64/i64 key, count/sum/min/max over integer columns, no quotes, no `\r`, no empty field, every field a plain
+// integer, the right number of fields on every row, and an i64 sum that cannot overflow in any order. Anything else (and a key
+// with many distinct values) reuses the text already read and takes the general path, so error messages are unchanged.
+#[derive(Clone, Copy, PartialEq)]
+enum IntTy {
+    U32,
+    U64,
+    I64,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum AggKind {
+    Count,
+    Sum,
+    Min,
+    Max,
+}
+
+fn int_ty(t: &str) -> Option<IntTy> {
+    match t {
+        "u32" => Some(IntTy::U32),
+        "u64" => Some(IntTy::U64),
+        "i64" => Some(IntTy::I64),
+        _ => None,
+    }
+}
+
+// Same result as `s.trim().parse::<T>()` for a plain integer; None for an empty field (a null), a bad number or anything else.
+fn parse_int(b: &[u8], ty: IntTy) -> Option<i128> {
+    if !b.is_empty() && b.len() <= 18 && b.iter().all(|c| c.is_ascii_digit()) {
+        let mut v: u64 = 0;
+        for &c in b {
+            v = v * 10 + u64::from(c - b'0');
+        }
+        if ty == IntTy::U32 && v > u64::from(u32::MAX) {
+            return None;
+        }
+        return Some(i128::from(v));
+    }
+    let s = std::str::from_utf8(b).ok()?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    match ty {
+        IntTy::U32 => s.parse::<u32>().ok().map(i128::from),
+        IntTy::U64 => s.parse::<u64>().ok().map(i128::from),
+        IntTy::I64 => s.parse::<i64>().ok().map(i128::from),
+    }
+}
+
+struct GTable {
+    keys: Vec<i128>,
+    cnt: Vec<u64>,
+    acc: Vec<i128>,
+    slots: Vec<u32>,
+    mask: usize,
+}
+
+impl GTable {
+    fn new() -> GTable {
+        GTable { keys: vec![], cnt: vec![], acc: vec![], slots: vec![u32::MAX; 1 << 10], mask: (1 << 10) - 1 }
+    }
+    fn hash(k: i128) -> usize {
+        let x = (k as u64) ^ ((k >> 64) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        (x.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as usize
+    }
+    fn grow(&mut self) {
+        let n = self.slots.len() * 2;
+        let m = n - 1;
+        let mut s = vec![u32::MAX; n];
+        for (i, &k) in self.keys.iter().enumerate() {
+            let mut p = Self::hash(k) & m;
+            while s[p] != u32::MAX {
+                p = (p + 1) & m;
+            }
+            s[p] = i as u32;
+        }
+        self.slots = s;
+        self.mask = m;
+    }
+    fn group(&mut self, k: i128, init: &[i128]) -> usize {
+        let mut p = Self::hash(k) & self.mask;
+        loop {
+            let e = self.slots[p];
+            if e == u32::MAX {
+                let g = self.keys.len();
+                self.keys.push(k);
+                self.cnt.push(0);
+                self.acc.extend_from_slice(init);
+                self.slots[p] = g as u32;
+                if self.keys.len() * 2 > self.slots.len() {
+                    self.grow();
+                }
+                return g;
+            }
+            if self.keys[e as usize] == k {
+                return e as usize;
+            }
+            p = (p + 1) & self.mask;
+        }
+    }
+}
+
+struct FusedPlan {
+    ncols: usize,
+    need: Vec<Option<usize>>,
+    slot_ty: Vec<IntTy>,
+    kinds: Vec<AggKind>,
+    spec_slot: Vec<usize>,
+    init: Vec<i128>,
+}
+
+fn scan_range(bytes: &[u8], a: usize, b: usize, fp: &FusedPlan, max_rows: usize) -> Option<(GTable, usize, Vec<i128>)> {
+    let ns = fp.kinds.len();
+    let mut t = GTable::new();
+    let mut maxabs = vec![0i128; ns];
+    let mut vals = [0i128; 8];
+    let mut i = a;
+    let mut rows = 0usize;
+    while i < b && rows < max_rows {
+        if bytes[i] == b'\n' {
+            i += 1;
+            continue;
+        }
+        let (mut f, mut fs, mut p) = (0usize, i, i);
+        loop {
+            let c = if p < b { bytes[p] } else { b'\n' };
+            if c == b',' || c == b'\n' {
+                if f >= fp.ncols {
+                    return None;
+                }
+                if let Some(slot) = fp.need[f] {
+                    vals[slot] = parse_int(&bytes[fs..p], fp.slot_ty[slot])?;
+                }
+                f += 1;
+                if c == b'\n' {
+                    break;
+                }
+                fs = p + 1;
+            } else if c == b'"' || c == b'\r' {
+                return None;
+            }
+            p += 1;
+        }
+        if f != fp.ncols {
+            return None;
+        }
+        i = p + 1;
+        let g = t.group(vals[0], &fp.init);
+        t.cnt[g] += 1;
+        let base = g * ns;
+        for j in 0..ns {
+            let v = vals[fp.spec_slot[j]];
+            match fp.kinds[j] {
+                AggKind::Count => {}
+                AggKind::Sum => {
+                    t.acc[base + j] += v;
+                    let m = v.abs();
+                    if m > maxabs[j] {
+                        maxabs[j] = m;
+                    }
+                }
+                AggKind::Min => {
+                    if v < t.acc[base + j] {
+                        t.acc[base + j] = v;
+                    }
+                }
+                AggKind::Max => {
+                    if v > t.acc[base + j] {
+                        t.acc[base + j] = v;
+                    }
+                }
+            }
+        }
+        rows += 1;
+    }
+    Some((t, rows, maxabs))
+}
+
+fn newline_ranges(bytes: &[u8], start: usize, n: usize) -> Vec<(usize, usize)> {
+    let len = bytes.len();
+    let mut cuts = vec![start];
+    for i in 1..n {
+        let mut p = (start + (len - start) / n * i).max(*cuts.last().unwrap());
+        while p < len && bytes[p] != b'\n' {
+            p += 1;
+        }
+        cuts.push((p + 1).min(len));
+    }
+    cuts.push(len);
+    (0..n).map(|i| (cuts[i], cuts[i + 1])).collect()
+}
+
+type FusedSpec<'a> = (AggKind, Option<(&'a str, IntTy)>, &'a str);
+
+fn fused_group(text: &str, key: (&str, IntTy), sp: &[FusedSpec], key_name: &str, nt: usize) -> Option<Result<Table, String>> {
+    let bytes = text.as_bytes();
+    if bytes.len() >= (1usize << 32) {
+        return None;
+    }
+    let hdr_end = text.find('\n').map_or(text.len(), |i| i + 1);
+    let header = text[..hdr_end].trim_end_matches('\n');
+    if header.is_empty() || header.contains('"') || header.contains('\r') {
+        return None;
+    }
+    let hnames: Vec<&str> = header.split(',').map(str::trim).collect();
+    let mut need: Vec<Option<usize>> = vec![None; hnames.len()];
+    let mut slot_ty = vec![key.1];
+    need[hnames.iter().position(|h| *h == key.0)?] = Some(0);
+    let mut spec_slot = vec![];
+    for (kind, col, _) in sp {
+        match (kind, col) {
+            (AggKind::Count, _) | (_, None) => spec_slot.push(0),
+            (_, Some((name, ty))) => {
+                let pos = hnames.iter().position(|h| h == name)?;
+                let slot = match need[pos] {
+                    Some(s) => s,
+                    None => {
+                        slot_ty.push(*ty);
+                        need[pos] = Some(slot_ty.len() - 1);
+                        slot_ty.len() - 1
+                    }
+                };
+                spec_slot.push(slot);
+            }
+        }
+    }
+    if slot_ty.len() > 8 {
+        return None;
+    }
+    let kinds: Vec<AggKind> = sp.iter().map(|x| x.0).collect();
+    let init: Vec<i128> = kinds.iter().map(|k| match k {
+        AggKind::Min => i128::MAX,
+        AggKind::Max => i128::MIN,
+        _ => 0,
+    }).collect();
+    let fp = FusedPlan { ncols: hnames.len(), need, slot_ty, kinds, spec_slot, init };
+    let ns = fp.kinds.len();
+    let (st, srows, _) = scan_range(bytes, hdr_end, bytes.len(), &fp, 8192)?;
+    if srows >= 64 && st.keys.len() * 4 > srows {
+        return None;
+    }
+    let ranges = newline_ranges(bytes, hdr_end, nt);
+    let results: Vec<Option<(GTable, usize, Vec<i128>)>> = std::thread::scope(|s| {
+        let hs: Vec<_> = ranges
+            .iter()
+            .map(|&(a, b)| {
+                let fp = &fp;
+                s.spawn(move || scan_range(bytes, a, b, fp, usize::MAX))
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap_or(None)).collect()
+    });
+    let mut parts = vec![];
+    for r in results {
+        parts.push(r?);
+    }
+    let rows_total: usize = parts.iter().map(|p| p.1).sum();
+    for j in 0..ns {
+        if fp.kinds[j] == AggKind::Sum && fp.slot_ty[fp.spec_slot[j]] == IntTy::I64 {
+            let m = parts.iter().map(|p| p.2[j]).max().unwrap_or(0);
+            if (rows_total as i128) * m >= (1i128 << 63) {
+                return None;
+            }
+        }
+    }
+    let mut it = parts.into_iter();
+    let (mut t0, _, _) = it.next()?;
+    for (t, _, _) in it {
+        for (i, &k) in t.keys.iter().enumerate() {
+            let g = t0.group(k, &fp.init);
+            t0.cnt[g] += t.cnt[i];
+            for j in 0..ns {
+                let (a, b) = (t0.acc[g * ns + j], t.acc[i * ns + j]);
+                t0.acc[g * ns + j] = match fp.kinds[j] {
+                    AggKind::Count => a,
+                    AggKind::Sum => a + b,
+                    AggKind::Min => a.min(b),
+                    AggKind::Max => a.max(b),
+                };
+            }
+        }
+    }
+    let mut order: Vec<usize> = (0..t0.keys.len()).collect();
+    order.sort_unstable_by_key(|&g| t0.keys[g]);
+    let col_of = |ty: IntTy, f: &dyn Fn(usize) -> i128| -> Col {
+        match ty {
+            IntTy::U32 => Col::U32(order.iter().map(|&g| f(g) as u32).collect()),
+            IntTy::U64 => Col::U64(order.iter().map(|&g| f(g) as u64).collect()),
+            IntTy::I64 => Col::I64(order.iter().map(|&g| f(g) as i64).collect()),
+        }
+    };
+    let mut names = vec![key_name.to_string()];
+    let mut cols = vec![col_of(key.1, &|g| t0.keys[g])];
+    for (j, (kind, col, name)) in sp.iter().enumerate() {
+        names.push(name.to_string());
+        cols.push(match kind {
+            AggKind::Count => Col::U64(order.iter().map(|&g| t0.cnt[g]).collect()),
+            AggKind::Min | AggKind::Max => col_of(col.map(|c| c.1)?, &|g| t0.acc[g * ns + j]),
+            AggKind::Sum => {
+                let ty = col.map(|c| c.1)?;
+                if ty == IntTy::I64 {
+                    let mut v = Vec::with_capacity(order.len());
+                    for &g in &order {
+                        v.push(i64::try_from(t0.acc[g * ns + j]).ok()?);
+                    }
+                    Col::I64(v)
+                } else {
+                    let mut v = Vec::with_capacity(order.len());
+                    for &g in &order {
+                        match u64::try_from(t0.acc[g * ns + j]) {
+                            Ok(x) => v.push(x),
+                            Err(_) => return Some(Err("integer overflow in sum".to_string())),
+                        }
+                    }
+                    Col::U64(v)
+                }
+            }
+        });
+    }
+    let n = cols.len();
+    Some(Ok(Table { names, cols, valid: vec![None; n] }))
+}
+
+fn fused_int_group(input: &Plan, keys: &[String], specs: &[AggSpec], base: &Path) -> Option<Result<Table, String>> {
+    let Plan::Scan { path, cols, .. } = input else { return None };
+    if keys.len() != 1 || specs.is_empty() || cfg!(target_arch = "wasm32") || std::env::var_os("VOO_NO_FUSE").is_some() {
+        return None;
+    }
+    let ty_of = |name: &str| -> Option<IntTy> {
+        cols.iter().find_map(|c| c.split_once(':').filter(|(n, _)| *n == name).and_then(|(_, t)| int_ty(t)))
+    };
+    let kty = ty_of(&keys[0])?;
+    let mut sp: Vec<FusedSpec> = vec![];
+    for s in specs {
+        match s.func.as_str() {
+            "count" if s.cols.is_empty() => sp.push((AggKind::Count, None, s.name.as_str())),
+            "sum" | "min" | "max" if s.cols.len() == 1 => {
+                let t = ty_of(&s.cols[0])?;
+                let k = match s.func.as_str() {
+                    "sum" => AggKind::Sum,
+                    "min" => AggKind::Min,
+                    _ => AggKind::Max,
+                };
+                sp.push((k, Some((s.cols[0].as_str(), t)), s.name.as_str()));
+            }
+            _ => return None,
+        }
+    }
+    let full = if Path::new(path).is_absolute() { Path::new(path).to_path_buf() } else { base.join(path) };
+    if full.extension().is_some_and(|e| e.eq_ignore_ascii_case("parquet")) {
+        return None;
+    }
+    let text = match read_text(&full) {
+        Ok(t) => t,
+        Err(e) => return Some(Err(e)),
+    };
+    let general = |text: &str| load_text(text, &full, cols).and_then(|t| aggregate(&t, keys, specs));
+    let nt = threads_for(text.len());
+    if nt < 2 {
+        return Some(general(&text));
+    }
+    match fused_group(&text, (keys[0].as_str(), kty), &sp, keys[0].as_str(), nt) {
+        Some(r) => Some(r),
+        None => Some(general(&text)),
+    }
+}
+
 fn aggregate(t: &Table, keys: &[String], specs: &[AggSpec]) -> Result<Table, String> {
     let n = t.rows();
     let kidx: Vec<usize> = keys.iter().map(|k| t.idx(k)).collect::<Result<_, _>>()?;
@@ -2092,7 +2462,12 @@ fn exec_plan(plan: &Plan, base: &Path) -> Result<Table, String> {
             let (t, idx) = sorted_perm(input, keys, base)?;
             Ok(t.take(&idx))
         }
-        Plan::Aggregate { input, keys, specs, .. } => aggregate(&exec_plan(input, base)?, keys, specs),
+        Plan::Aggregate { input, keys, specs, .. } => {
+            if let Some(r) = fused_int_group(input, keys, specs, base) {
+                return r;
+            }
+            aggregate(&exec_plan(input, base)?, keys, specs)
+        }
         Plan::Limit { input, n } => {
             if let Plan::Sort { input: si, keys } = input.as_ref() {
                 let t = exec_plan(si, base)?;

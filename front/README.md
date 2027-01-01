@@ -47,6 +47,7 @@ All of these except `VOO_LAZY_VALIDATE` and `VOO_PQ_SKIP` change speed only, nev
 - `VOO_NO_VEC=1`: evaluate filters, `mutate` and expression aggregates row by row instead of in typed chunks.
 - `VOO_VEC_CHUNK=n`: rows per chunk for that vectorised evaluation (default 65536).
 - `VOO_NO_TOPK=1`: always fully sort for `sort |> limit(k)` instead of selecting the first k rows.
+- `VOO_NO_FUSE=1`: do not use the fused path for a group-by with one integer key over a CSV file; build the table first and then aggregate. Results, error messages and exit codes are the same either way (`tests/fused_diff.py` compares them).
 - `VOO_LAZY_VALIDATE=1`: for a filter directly over a CSV scan, parse the filter's columns first and the other columns only for kept rows. **This accepts some files the default rejects** (a malformed value in an unread column of a rejected row); it is faster only for selective filters.
 - `VOO_PQ_SKIP=1` (needs `--features parquet`): for a filter that is a conjunction of `column <op> number` comparisons directly over a `.parquet` table, skip row groups whose min/max statistics exclude every row. **This accepts some files the default rejects** (a malformed value in a skipped group).
 
