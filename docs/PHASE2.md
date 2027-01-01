@@ -1427,3 +1427,27 @@ Machine load average was about 6.5 during the runs (other processes were running
 What this shows: in isolation, table layout is a larger lever than the hash function was. It is about 1.5x on mixed keys and about 1.9x on unique keys, and slower by 3-6 ms on 1,000 keys. What it does not show: an engine gain. The earlier hasher work taught that isolated wins can vanish in the engine (a hasher 1.94x faster isolated was slower in-engine, cause unknown), and this prototype did not run inside `aggregate`. By the profile above, key coding is 86 ms of a 297 ms process for 101k keys, so a 1.5x gain there would be worth roughly 29 ms (about 10%), my estimate and not a measurement.
 
 Not done: a hybrid that picks the layout by the number of distinct keys, or a table sized up front for the 1,000-key case, might remove the small-key loss. That is untested and would be a new experiment with its own gate fixed first; I did not relax this gate after seeing the numbers.
+
+## Compact key table inside the engine: gate missed, not built (2027-01-01)
+
+Follow-up to the isolated prototype above. The same compact key table (SipHash kept, open-addressing table of 32-bit tag plus key index, compact arena of distinct keys, growth without re-hashing) replaced the `HashMap<&str, u64>` string branch of key coding in `aggregate`, in a throwaway export of HEAD outside the repo (not saved; the repo code was not changed). Old and new release binaries, 1 thread, 1M rows, medians of 9 interleaved whole-process runs, two repetitions, output hashes compared.
+
+Gate, fixed before the run: string group-by on 101k mixed keys at least 1.10x faster; group-by on 1,000 string keys, on about 1M unique string keys and an int group-by at most 1.05x slower (old/new >= 0.95); identical output; both repetitions. Result: **FAIL** on the 101k-key case in both repetitions. Run output (copied, not saved in the repo):
+
+```
+rep 1 string group-by (101k keys)    old   337.0 ms  new   331.8 ms  old/new  1.02x  need >= 1.10  identical: True  MISS
+rep 1 string group-by (1000 keys)    old   193.4 ms  new   195.9 ms  old/new  0.99x  need >= 0.95  identical: True  ok
+rep 1 string group-by (~1M unique)   old  1037.9 ms  new   942.0 ms  old/new  1.10x  need >= 0.95  identical: True  ok
+rep 1 int group-by (1000 groups)     old   172.3 ms  new   175.3 ms  old/new  0.98x  need >= 0.95  identical: True  ok
+rep 2 string group-by (101k keys)    old   333.8 ms  new   331.7 ms  old/new  1.01x  need >= 1.10  identical: True  MISS
+rep 2 string group-by (1000 keys)    old   193.1 ms  new   195.8 ms  old/new  0.99x  need >= 0.95  identical: True  ok
+rep 2 string group-by (~1M unique)   old  1053.2 ms  new   947.1 ms  old/new  1.11x  need >= 0.95  identical: True  ok
+rep 2 int group-by (1000 groups)     old   174.4 ms  new   175.8 ms  old/new  0.99x  need >= 0.95  identical: True  ok
+GATE: FAIL
+```
+
+Reading: in the engine the 101k-key case gained about 2-5 ms of roughly 335 ms (1%), not the roughly 29 ms (about 10%) I estimated from the isolated result; that estimate was wrong. The 1,000-key slowdown seen in isolation (0.72x-0.85x) did not appear in the engine (0.99x). The only real gain is the 1M-unique case, 1.10x-1.11x, which the gate did not require; I did not pursue it. Why an isolated 1.5x shrinks to 1.01x inside the engine is not known; the same happened with the hasher experiment, and the isolated prototype ran with other processes loading the machine (load average about 6.5), so its absolute times were less reliable than this end-to-end run.
+
+Process note: the first attempt of this run aborted with "No space left on device" because `/tmp` (a 7.6 GB tmpfs) was full of scratch build exports from earlier verification runs. It produced no timings and was not counted. I removed two 2.3 GB fresh-export directories, whose results were already in the summary file, and reran the experiment unchanged with the same gate.
+
+Queue: no further string key-coding experiment is planned. Closing the group-by gap to DuckDB would need a different design (for example a parallel, morsel-driven aggregate), which is a rewrite and needs your go-ahead.
