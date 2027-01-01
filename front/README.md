@@ -21,7 +21,7 @@ orders |> filter(amount > 5.0) |> group(region) |> agg(total: sum(amount), n: co
 ```
 `corr` of a group with a single row is `NaN`, as in DuckDB (checked on `examples/report.voo`).
 
-Conditions combine with `and`, `or` and `not`, compare with `==`, `!=`, `<`, `<=`, `>`, `>=` (`&&`, `||` and `!` are errors, and `check --json` suggests the replacement). In filter expressions `is_null(x)` and `coalesce(x, fallback)` handle nulls. String functions: `len(s)` (characters), `upper(s)`, `lower(s)`, `trim(s)`, `contains(s, p)`, `starts_with(s, p)`, `ends_with(s, p)`; they also work inside `mutate` and aggregate expressions.
+Conditions combine with `and`, `or` and `not`, compare with `==`, `!=`, `<`, `<=`, `>`, `>=` (`&&`, `||` and `!` are errors, and `check --json` suggests the replacement). In filter expressions `is_null(x)` and `coalesce(x, fallback)` handle nulls, but only numeric and bool columns can be null: an empty string field is an empty string, so on a `str` column `is_null` matches nothing and `coalesce` changes nothing; test for it with `note == ""`, or `trim(note) == ""` to include whitespace-only values. String functions: `len(s)` (characters), `upper(s)`, `lower(s)`, `trim(s)`, `contains(s, p)`, `starts_with(s, p)`, `ends_with(s, p)`; they also work inside `mutate` and aggregate expressions.
 
 Stages: `filter sort limit select mutate group agg write` (`mutate(total: amount * 2.0)` adds computed columns). Aggregates: `sum mean min max count corr`; their arguments can be expressions, e.g. `sum(amount * qty)`. Types: `u32 u64 i64 f64 str bool`. Grammar: `grammar/voo.ebnf`.
 
