@@ -1374,6 +1374,24 @@ Clear wins (ratio below 0.9): int sort at 1T. Within noise (0.9 to 1.1): string 
 
 ## Colab multi-core DuckDB comparison: attempted 2027-01-01, no results
 
-The plan was to repeat `bench/vs_duck.py` on a Colab CPU VM (Xeon 2.2 GHz, 2 cores, DuckDB 1.3.2) with a scrubbed build of the voo binary, to see whether the laptop ratios hold on another machine. The run produced no timings. `colab exec` ran for about 1400 s with no output and then failed with `RuntimeError: Connection was lost`; the CLI then asked for a new authorization code and aborted. Nothing from the run was kept or copied into this file. The laptop figures above (commit `847f45f`, 1M rows, outputs identical) remain the only comparison on record.
+The plan was to repeat `bench/vs_duck.py` on a Colab CPU VM (Xeon 2.2 GHz, 2 cores, DuckDB 1.3.2) with a scrubbed build of the voo binary, to see whether the laptop ratios hold on another machine. The run produced no timings. `colab exec` ran for about 1400 s with no output and then failed with `RuntimeError: Connection was lost`; the CLI then asked for a new authorization code and aborted. Nothing from the run was kept or copied into this file. The laptop figures above (commit `847f45f`, 1M rows, outputs identical) were the only comparison on record until the retry below.
 
 Next attempt, if made: a much smaller workload (fewer interleaved runs), one thread setting per call, output written to a file on the VM and fetched with `colab download`, so a lost connection cannot discard it. Any result must be labelled as a different machine.
+
+## Colab DuckDB comparison, retry result (2027-01-01, different machine)
+
+The retry used a smaller workload and ran as a background job on the VM, with the output written to files that were read back afterwards, so a lost connection could not discard it. It finished. Figures below are copied from the run output; the output files are not saved in the repo.
+
+Setup: Colab CPU VM, Xeon 2.2 GHz, 2 cores (`os.cpu_count()` = 2), DuckDB 1.3.2 (the laptop table used 2.0.1). Same generator and queries as `bench/vs_duck.py` (1M rows), with a scrubbed build of the voo binary made earlier in this session (I did not record which commit it came from, so none is claimed). One warm-up per side, then the median of 5 interleaved runs per side (the original script used 7; the header the retry printed still says "median of REPS", a label bug, the count was 5). Threads 1 and 2 on the 2-core VM. Outputs compared with DuckDB's: identical for all 10 cases. Each case ran once; this is a single run, not a repeat.
+
+| Case (voo ms / DuckDB ms) | 1 thread | ratio | 2 threads | ratio |
+|---|---|---|---|---|
+| string group-by (101k groups) | 565.1 / 384.6 | 1.47x | 527.8 / 386.1 | 1.37x |
+| string sort | 1214.7 / 2924.3 | 0.42x | 1131.3 / 2629.9 | 0.43x |
+| string contains filter | 318.4 / 251.4 | 1.27x | 331.4 / 251.9 | 1.32x |
+| int group-by (1000 groups) | 215.7 / 238.3 | 0.91x | 312.5 / 431.4 | 0.72x |
+| int sort | 368.9 / 359.9 | 1.03x | 380.7 / 375.7 | 1.01x |
+
+What it shows: voo is slower on string group-by and the `contains` filter, as on the laptop. It is ahead on string sort at both thread counts and on int group-by at 2 threads; int sort is a tie; int group-by at 1 thread (0.91x) is at the edge of the 10-20% run-to-run noise seen on the laptop (noise on this VM was not measured).
+
+What it does not show: DuckDB's string sort here takes 2.6-2.9 s, far slower than on the laptop (about 0.8 s at 1 thread with DuckDB 2.0.1), where voo only tied. The machine and the DuckDB version both changed, and I cannot separate them, so the 0.42x is not evidence that voo beats DuckDB at string sort. voo's own int group-by was slower at 2 threads (312.5 ms) than at 1 thread (215.7 ms), which I cannot explain (noise on a shared 2-vCPU VM is one possibility, untested). Nothing here supports "100x".

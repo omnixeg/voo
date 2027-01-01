@@ -7,8 +7,8 @@ All notable changes to Voo are recorded here, newest first. Format: Keep a Chang
 ### Verification
 - Last fully verified commit: `847f45f` (fresh `git archive` export: every suite passed; `merge_diff`, `arena_diff`, `select_diff`, `move_diff` and `csv_out_diff` also passed at seeds 1 and 7). Later commits change docs only.
 
-### Not done
-- Colab multi-core DuckDB comparison (2027-01-01): the run failed with a lost connection and produced no results; see `docs/PHASE2.md`. The laptop comparison at `847f45f` is still the only one on record.
+### Measured
+- Colab DuckDB comparison (2027-01-01; Xeon 2-core VM, DuckDB 1.3.2, 1M rows, median of 5 interleaved runs, outputs identical; a different machine and DuckDB version from the laptop table; a single run). voo/DuckDB at 1 and 2 threads: string group-by 1.47x / 1.37x, string sort 0.42x / 0.43x, contains filter 1.27x / 1.32x, int group-by 0.91x / 0.72x, int sort 1.03x / 1.01x. The first attempt lost its connection and produced nothing; this is the retry. The string-sort ratio is not read as a win because DuckDB's time on this VM is far above its laptop time and the cause is not separated; see `docs/PHASE2.md`.
 
 ### Added
 - `front/web/`: a JavaScript package skeleton (`package.json`, `build.sh`, `index.mjs` exporting `check` and `runFiles`, `test.mjs`, README) over the jco-transpiled component. `node test.mjs <native voo>` passes 9 of 9 checks in Node (equal to native disk runs, missing file, `write` refused, diagnostics). Not published; it is part of the fresh-export script (built from the fresh component); no browser, bundler or worker test for the package itself.
