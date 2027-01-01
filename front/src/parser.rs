@@ -62,6 +62,21 @@ impl<'a> Parser<'a> {
         self.diags.push(Diag::new("E0100", msg, span));
         Err(())
     }
+    // Closing `)` of a call. A single `=` there is the most common slip: in `filter` it should be `==`, in `mutate` and `agg` it should be `:`.
+    fn close_call(&mut self, name: &str) -> R<Span> {
+        if self.peek().tok == Tok::Assign {
+            let t = self.peek().clone();
+            let d = Diag::new("E0100", format!("expected `)`, found {}", describe(&t.tok)), t.span);
+            let d = match name {
+                "filter" => d.note("equality is written `==`; a single `=` is not an operator").fix(t.span, "==", "MaybeIncorrect"),
+                "mutate" | "agg" => d.note("name an output column with `:`, like `total: price * qty`").fix(t.span, ":", "MaybeIncorrect"),
+                _ => d.note("a single `=` is not an operator; compare with `==` or name a column with `name: expr`"),
+            };
+            self.diags.push(d);
+            return Err(());
+        }
+        self.expect(Tok::RParen, "`)`")
+    }
     fn expect(&mut self, tok: Tok, what: &str) -> R<Span> {
         if self.peek().tok == tok {
             Ok(self.bump().span)
@@ -251,7 +266,7 @@ impl<'a> Parser<'a> {
                 if self.peek().tok == Tok::LParen {
                     self.bump();
                     let args = self.args()?;
-                    let end = self.expect(Tok::RParen, "`)`")?;
+                    let end = self.close_call(&name)?;
                     Ok(Expr { kind: ExprKind::Call { name, name_span: t.span, args }, span: t.span.to(end) })
                 } else {
                     Ok(Expr { kind: ExprKind::Ident(name), span: t.span })
