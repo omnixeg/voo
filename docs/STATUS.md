@@ -1,6 +1,6 @@
 # Voo project status (2026-12-31)
 
-Branch `voo-phases-0-2` holds 50 local commits on top of `main` (7fcd008). Nothing is pushed. Two designs exist side by side: the pipe-first one in `front/` (follows `docs/PLAN.md`) and the generic imperative one another session left in the repo root (`grammar/voo.ebnf`, `src/main.rs`). Which one wins is undecided; this branch does not touch the root files.
+Branch `voo-phases-0-2` is pushed to origin and fast-forwarded to `main` after every commit (authorized by the owner on 2026-12-31; `main` was 7fcd008 before that). Two designs exist side by side: the pipe-first one in `front/` (follows `docs/PLAN.md`) and the generic imperative one another session left in the repo root (`grammar/voo.ebnf`, `src/main.rs`). Which one wins is undecided; this branch does not touch the root files.
 
 ## Where things are
 | Path | What |
