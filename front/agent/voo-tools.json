@@ -1,0 +1,23 @@
+{
+  "description": "Tool definitions for an agent that writes Voo queries. These are definitions only: there is no server. Each tool names the command line that implements it; `{file}` is a path to a file holding the source.",
+  "tools": [
+    {
+      "name": "voo_check",
+      "description": "Type-check a Voo program. Returns one JSON object (schema: check-output.schema.json) with `ok`, `error_count` and `diagnostics`. Each diagnostic has a stable code, a byte and line/column span, notes and an optional fix with an applicability. Exit code 0 when ok, 1 when there are errors.",
+      "parameters": {"type": "object", "required": ["source"], "properties": {"source": {"type": "string", "description": "The whole program, table declarations included."}}},
+      "command": ["voo", "check", "--json", "{file}"]
+    },
+    {
+      "name": "voo_fix",
+      "description": "Print the program with every MachineApplicable fix applied (for example a missing `;`). The file is not modified. Fixes marked MaybeIncorrect are not applied; read them from voo_check and decide.",
+      "parameters": {"type": "object", "required": ["source"], "properties": {"source": {"type": "string"}}},
+      "command": ["voo", "check", "--fix", "{file}"]
+    },
+    {
+      "name": "voo_run",
+      "description": "Run a program that passed voo_check. Prints the result as CSV on standard output. Paths in `table ... from \"file.csv\"` are relative to the program file, so the CSV files must sit in the same directory. A runtime problem (for example a missing file) is printed as `runtime error: ...`.",
+      "parameters": {"type": "object", "required": ["source"], "properties": {"source": {"type": "string"}}},
+      "command": ["voo", "run", "{file}"]
+    }
+  ]
+}

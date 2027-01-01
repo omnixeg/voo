@@ -26,7 +26,7 @@ Diagnostics carry a code, a span, notes with the available columns, and an optio
 - No browser build or JavaScript/npm package. The `wasm32-unknown-unknown` target is installed on this machine but nothing has been built for it.
 - The WIT `run` takes a `base-dir` and reads files. The Rust API now has `voo_front::run_in_memory(source, files)`, which runs on file contents passed in memory with no disk access (see PHASE2.md), and the WIT component now exports it as `run-files(source, files)`. It runs under wasmtime and, transpiled with `jco` 1.44.0, from Node (`runFiles` equals the native disk run; see PHASE2.md). In headless Chrome 158 the component matched the native output on a 5-row input (`front/tests/browser_chrome.sh`) and on 1M rows (44.5 MB; four queries in 174-395 ms, 1.06x-1.38x of native single-thread time, one run; see PHASE2.md); there is no other-browser, worker, memory-limit or bundler test and no npm package yet; the transpiled output is 209,864 bytes of JavaScript plus a 718,746-byte core Wasm module and imports WASI shims.
 - The Wasm build reads the whole file with the serial path (the parallel read is Unix-only) and uses no threads.
-- No server mode, no MCP server, no tool definitions for LLMs, no language server, no playground.
+- No server mode, no MCP server, no language server, no playground. Tool definitions and a JSON Schema for `check --json` exist as files only (see "Agent-facing files" below); nothing has been tried with an agent framework.
 - No macOS or Windows binaries or wheels.
 - No browser performance numbers of any kind.
 
@@ -49,3 +49,11 @@ Things found while building it: (1) `build.sh` needs the component built first; 
 
 Not done: no bundler, worker, other-browser or size-over-the-wire test for this package; the browser import-map step is only in `tests/browser_chrome.sh`; no CI runs it.
 
+
+## Agent-facing files (2027-01-01)
+
+`front/agent/check-output.schema.json` is a JSON Schema (draft 2020-12) for the output of `voo check --json`: the keys `version`, `file`, `ok`, `error_count` and `diagnostics`, and for each diagnostic `code`, `severity`, `message`, `span`, `notes` and `fix` (null or an object with `replacement`, `span` and `applicability`). It was written from the output of all 70 files in `front/tests/valid` and `front/tests/invalid` (51 diagnostics, 19 with a fix), so it describes what the checker does today, including that `severity` is always `error`.
+
+`front/agent/voo-tools.json` defines three tools in a generic function-calling shape: `voo_check`, `voo_fix` (prints the source with MachineApplicable fixes applied and does not modify the file) and `voo_run`. Each names the command line that implements it. These are definitions only: there is no server, no MCP wrapper, and nothing here has been tried with an agent framework.
+
+Tests: `front/tests/agent_schema.py` (84 checks: every fixture's real output validates against the schema and its `ok`, `error_count` and exit code agree, the standard-input case, and 12 deliberately corrupted outputs that must be rejected) and `front/tests/agent_tools.py` (10 checks: each command line in the tool file is run exactly as written). The schema test uses a small validator I wrote for the keywords the schema uses (`type`, `const`, `enum`, `required`, `properties`, `additionalProperties`, `items`, `minimum`, `pattern`, `oneOf`, `$ref`); it is not a full JSON Schema implementation, and it refuses to run if the schema uses any other keyword. Seeded bugs: requiring a key the output lacks fails 46 schema checks, forbidding MachineApplicable fails 4, and a drifted `voo_fix` or `voo_run` command fails 2 tool checks each. The tool test checks the commands and their outputs, not the wording of the descriptions, so a description that stops being true would not be caught. Neither file has been measured with a model.

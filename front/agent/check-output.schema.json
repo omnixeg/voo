@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Output of `voo check --json`",
+  "description": "One JSON object on one line. `ok` is true when there are no diagnostics. Exit code: 0 when ok, 1 otherwise.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "file", "ok", "error_count", "diagnostics"],
+  "properties": {
+    "version": {"type": "integer", "const": 1},
+    "file": {"type": "string", "description": "The path as given, or `-` for standard input."},
+    "ok": {"type": "boolean"},
+    "error_count": {"type": "integer", "minimum": 0},
+    "diagnostics": {"type": "array", "items": {"$ref": "#/$defs/diagnostic"}}
+  },
+  "$defs": {
+    "span": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start", "end", "line", "col", "end_line", "end_col"],
+      "properties": {
+        "start": {"type": "integer", "minimum": 0, "description": "Byte offset, inclusive."},
+        "end": {"type": "integer", "minimum": 0, "description": "Byte offset, exclusive."},
+        "line": {"type": "integer", "minimum": 1},
+        "col": {"type": "integer", "minimum": 1},
+        "end_line": {"type": "integer", "minimum": 1},
+        "end_col": {"type": "integer", "minimum": 1}
+      }
+    },
+    "fix": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["replacement", "span", "applicability"],
+      "properties": {
+        "replacement": {"type": "string", "description": "Text that replaces the bytes covered by `span`."},
+        "span": {"$ref": "#/$defs/span"},
+        "applicability": {"type": "string", "enum": ["MachineApplicable", "MaybeIncorrect"], "description": "`voo check --fix` applies only MachineApplicable fixes."}
+      }
+    },
+    "diagnostic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "severity", "message", "span", "notes", "fix"],
+      "properties": {
+        "code": {"type": "string", "pattern": "^E[0-9]{4}$"},
+        "severity": {"type": "string", "enum": ["error"]},
+        "message": {"type": "string"},
+        "span": {"$ref": "#/$defs/span"},
+        "notes": {"type": "array", "items": {"type": "string"}},
+        "fix": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/fix"}]}
+      }
+    }
+  }
+}
