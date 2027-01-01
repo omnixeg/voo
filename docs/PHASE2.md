@@ -1342,3 +1342,10 @@ Tests (correctness only, no speed gate: the executor is unchanged): `front/tests
 A first version of the test failed 16 checks per seed. The cause was the oracle, not the checker: the engine orders floats with a total order in which `-0.0` sorts before `0.0`, and the Python oracle treated them as equal (702 rows had `-0.0`). The oracle was changed to the same order, after printing the first mismatching rows to confirm; unwrapped queries had matched the old binary all along.
 
 Not done: the README wording was not re-measured with a model; `sortmix_diff.py` needs a pre-change binary and is not in the fresh-export script; the WIT component and Wasm builds were not rebuilt for this change here (the fresh-export run covers them).
+
+
+## README wording re-measured on the mixed-direction task (one small model, 12 samples)
+
+The final README (with `desc(col)` documented) was tested on task T11, "sort by region ascending then price descending and keep the first 10 rows": the same small model as above, 12 samples, judged by `voo check`, `voo run` and a pandas oracle. Gate, fixed beforehand: at least 6 of 12 correct. Result: **12 of 12 correct, 0 invalid**, all twelve answers identical: `sales |> sort(region, desc(price)) |> limit(10);`. Run output was in `/tmp/voo-verify/readme2_summary.txt` (not saved in the repo).
+
+Caveat, important: the README's own example is `t |> sort(region, desc(price));`, which is nearly the answer to this task, so the model probably copied the example. This shows the model can use the documented form when the README shows it; it does not show that the wording teaches the syntax to tasks whose answer is not in the README. Earlier, without the form, the same task scored 0 correct. One model, one task. A fairer test would use a mixed-direction task over other columns (for example `qty` ascending, `price` descending) and was not run.
