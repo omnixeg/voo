@@ -5,6 +5,13 @@ const A: &str = "id,s,n\n1,a,5\n2,b,\n3,\"x,y\",7\n4,\"two\nlines\",-2\n5,a,9\n"
 const B: &str = "k,v\n1,0.5\n2,\n1,2.25\n";
 const DECL: &str = "table a(id: u64, s: str, n: i64) from \"a.csv\";\ntable b(k: u32, v: f64) from \"b.csv\";\n";
 
+// Some tests change the working directory of the whole process, so every test takes this lock.
+static CWD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn cwd_lock() -> std::sync::MutexGuard<'static, ()> {
+    CWD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn files() -> HashMap<String, String> {
     HashMap::from([("a.csv".to_string(), A.to_string()), ("b.csv".to_string(), B.to_string())])
 }
@@ -41,6 +48,7 @@ const QUERIES: &[&str] = &[
 
 #[test]
 fn memory_results_equal_disk_results() {
+    let _g = cwd_lock();
     let dir = scratch("eq");
     std::fs::write(dir.join("a.csv"), A).unwrap();
     std::fs::write(dir.join("b.csv"), B).unwrap();
@@ -55,12 +63,14 @@ fn memory_results_equal_disk_results() {
 
 #[test]
 fn two_files_are_kept_apart() {
+    let _g = cwd_lock();
     let got = voo_front::run_in_memory(&format!("{}a |> select(id); b |> select(k);\n", DECL), &files()).unwrap();
     assert_eq!(got, "id\n1\n2\n3\n4\n5\n\nk\n1\n2\n1\n");
 }
 
 #[test]
 fn a_file_that_is_not_provided_is_an_error_not_a_disk_read() {
+    let _g = cwd_lock();
     let dir = scratch("nofallback");
     std::fs::write(dir.join("a.csv"), A).unwrap();
     std::fs::write(dir.join("b.csv"), B).unwrap();
@@ -76,6 +86,7 @@ fn a_file_that_is_not_provided_is_an_error_not_a_disk_read() {
 
 #[test]
 fn write_is_refused_and_creates_nothing() {
+    let _g = cwd_lock();
     let dir = scratch("nowrite");
     let cwd = std::env::current_dir().unwrap();
     std::env::set_current_dir(&dir).unwrap();
@@ -89,6 +100,7 @@ fn write_is_refused_and_creates_nothing() {
 
 #[test]
 fn parquet_is_refused() {
+    let _g = cwd_lock();
     let f = HashMap::from([("p.parquet".to_string(), String::new())]);
     let r = voo_front::run_in_memory("table p(x: i64) from \"p.parquet\";\np |> select(x);\n", &f);
     assert!(r.expect_err("parquet").contains("not available for in-memory files"));
@@ -96,6 +108,7 @@ fn parquet_is_refused() {
 
 #[test]
 fn diagnostics_are_returned_and_memory_mode_ends_with_the_call() {
+    let _g = cwd_lock();
     assert!(voo_front::run_in_memory(&format!("{}a |> select(nope);\n", DECL), &files()).is_err());
     let dir = scratch("after");
     std::fs::write(dir.join("a.csv"), A).unwrap();

@@ -23,6 +23,7 @@ All notable changes to Voo are recorded here, newest first. Format: Keep a Chang
 
 ### Changed
 - Checker: a single `=` inside a call now gets a note and a `MaybeIncorrect` suggested fix: `==` in `filter`, `:` in `mutate` and `agg`, a generic note elsewhere. The code `E0100` and the message are unchanged and `check --fix` does not apply it. New test `front/tests/eq_hint.py` and fixtures `i40`/`i41`. See `docs/PHASE2.md`.
+- Test fix: `front/tests/memory_run.rs` tests that change the process working directory raced each other (1 failure in 200 runs under load, 0 in 200 after the fix); all six tests now take one lock. No engine change. See `docs/PHASE2.md`.
 
 ### Added
 - `front/web/`: a JavaScript package skeleton (`package.json`, `build.sh`, `index.mjs` exporting `check` and `runFiles`, `test.mjs`, README) over the jco-transpiled component. `node test.mjs <native voo>` passes 9 of 9 checks in Node (equal to native disk runs, missing file, `write` refused, diagnostics). Not published; it is part of the fresh-export script (built from the fresh component); no browser, bundler or worker test for the package itself.
