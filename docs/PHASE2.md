@@ -1571,7 +1571,7 @@ The README's second "common mistake" is a single `=` where `==` or `:` was meant
 
 Checks: new test `front/tests/eq_hint.py` (25 checks): exactly one diagnostic with the expected code and message, one note with the expected wording, the fix's applicability and replacement, the program passing `check` after the suggested fix is applied, `check --fix` leaving the source unchanged, generic note and no fix for `sort` and `limit`, and the correct forms still passing. Two new fixtures (`i40_single_equals_filter`, `i41_single_equals_mutate`) are covered by the existing fixture test. Seeded bug: swapping the `filter` replacement to `:` makes 4 of the new test's checks fail. Rust tests (31) and clippy (0) pass, and the test passed on a fresh `git archive` export.
 
-Limits: this improves one mistake's message. It does not measure whether an agent repairs more programs with the hint; the earlier agent measurements were done before this change and were not repeated. The fix is `MaybeIncorrect`, so an agent or tool has to choose to apply it; `--fix` will not.
+Limits: this improves one mistake's message. It does not measure whether an agent repairs more programs with the hint; the earlier agent measurements were done before this change and were not repeated. (Update 2027-01-01: measured in the section below.) The fix is `MaybeIncorrect`, so an agent or tool has to choose to apply it; `--fix` will not.
 
 ## Flaky test in `memory_run.rs`: cause found and fixed (2027-01-01)
 
@@ -1580,3 +1580,29 @@ During the fresh-export run of 84e9847 the parquet-feature build reported `write
 Reproduction, criteria fixed before the runs: 200 runs of the test binary under 30 busy loops on a 24-core machine, before and after the change. The original file failed once in 200 runs, in the sibling test `a_file_that_is_not_provided_is_an_error_not_a_disk_read` (line 71, the same `set_current_dir` restore), so this is a reproduction of the race but not of the exact test that failed in the export. With a process-wide mutex taken at the start of all six tests, the same load gave 0 failures in 200 runs. One failure against zero is thin evidence and the race is not proven beyond that; a lock is the standard remedy for a shared working directory. Details: a first attempt of this experiment lost its output and left busy loops running, which I stopped before repeating it.
 
 Change: `static CWD: Mutex<()>` and `cwd_lock()` in `front/tests/memory_run.rs`, taken by every test. Tests in other files are not affected, because each test file is a separate process. Rust tests pass, clippy is 0.
+
+## Does the single-`=` hint help a model repair the program? (one small model, 2027-01-01)
+
+Question: with the note and suggested fix added to the checker's message, does a small model repair a program that has a single `=` slip more often? Method: 10 programs, each with exactly one single `=` where `==` or `:` was meant (5 in `filter`, 2 in `mutate`, 3 in `agg`, one of them with `corr`), written by me over a 200-row `sales` table, with a hand-written correct query for each. For every program the model (opencode's default, `nvidia/nemotron-3.5-lightning-30b-a3b`, a small model) was shown the task, the table declaration, the broken query and the checker's message, and asked for a corrected query. Two arms: the old message (built from commit 8a9ffc3: `expected `)`, found `=`` alone) and the new message (the same line, a note, and the suggested fix in words). 3 samples per program per arm, 30 attempts per arm, each answer run through the real `voo check` and `voo run` and compared with the expected query's output. Criterion fixed before the run: the hint helps if the new arm's correct rate is at least 15 points above the old arm's.
+
+Run 1 had a flaw: `opencode run` is an agent with file and shell tools, and I started it with the repo root as its working directory. It wrote two scratch files (`task.voo`, `test_fix.voo`) and ran `cargo` there, which changed one tracked build file under the root `target/` and left untracked build output. I found this afterwards from the file times, removed exactly those files and restored that one tracked file (`front/` was untouched), and the repo was clean again. Because the model could also have run the checker itself, run 1 is not clean evidence. Run 2 started each model call in its own empty scratch directory; the repo stayed clean (0 changed files) during it. Both runs used the same programs, prompts and scoring. Run output (copied from `/tmp/voo-verify/eq_agent_out_run1_repo_cwd.txt` and `eq_agent_out.txt`, not saved in the repo):
+
+```
+run 1 (model started in the repo root): SUMMARY (30 attempts per arm): {"old": {"CORRECT": 17, "WRONG": 0, "INVALID": 13, "RUNFAIL": 0}, "new": {"CORRECT": 30, "WRONG": 0, "INVALID": 0, "RUNFAIL": 0}}
+run 2 (model started in an empty directory): SUMMARY (30 attempts per arm): {"old": {"CORRECT": 13, "WRONG": 0, "INVALID": 17, "RUNFAIL": 0}, "new": {"CORRECT": 30, "WRONG": 0, "INVALID": 0, "RUNFAIL": 0}}
+run 2 per program:
+P00 old=['CORRECT', 'INVALID', 'CORRECT'] new=['CORRECT', 'CORRECT', 'CORRECT']
+P01 old=['CORRECT', 'CORRECT', 'CORRECT'] new=['CORRECT', 'CORRECT', 'CORRECT']
+P02 old=['CORRECT', 'CORRECT', 'CORRECT'] new=['CORRECT', 'CORRECT', 'CORRECT']
+P03 old=['INVALID', 'CORRECT', 'CORRECT'] new=['CORRECT', 'CORRECT', 'CORRECT']
+P04 old=['INVALID', 'INVALID', 'INVALID'] new=['CORRECT', 'CORRECT', 'CORRECT']
+P05 old=['INVALID', 'INVALID', 'INVALID'] new=['CORRECT', 'CORRECT', 'CORRECT']
+P06 old=['INVALID', 'INVALID', 'INVALID'] new=['CORRECT', 'CORRECT', 'CORRECT']
+P07 old=['INVALID', 'INVALID', 'INVALID'] new=['CORRECT', 'CORRECT', 'CORRECT']
+P08 old=['INVALID', 'INVALID', 'INVALID'] new=['CORRECT', 'CORRECT', 'CORRECT']
+P09 old=['CORRECT', 'CORRECT', 'CORRECT'] new=['CORRECT', 'CORRECT', 'CORRECT']
+```
+
+Result: **criterion met in both runs.** Run 2, the clean one: old message 13 of 30 correct (43%), 17 invalid; new message 30 of 30 (100%). Run 1: 17 of 30 against 30 of 30. No answer in either arm was valid but wrong. The old arm fell from 17 to 13 between the runs; that fits the model having had help from its tools in run 1, but sampling noise could also explain it and I cannot separate the two. The old-arm failures were mostly the model keeping the `=` (`region = "north"`), inventing a form (`filter("pro")`, `mutate(revenue qty * price)`) or dropping the output name in `agg` (`agg(sum(qty))`, `agg(count)`, and `agg(corr(qty, price))` in all three samples).
+
+Limits, and they matter: this measures how well a small model follows a suggested fix that is written into the message, because the new message contains the replacement itself; it does not show that the checker explains errors better in general. The 10 programs contain one slip each by construction, I chose them, and the 3 samples of one program are not independent trials. One model, one prompt style, one run per configuration. The earlier whole-task repair loop (36 attempts) already repaired both `=` cases after one retry with the old message, so in that setup the gain would have been small; here the slip is measured in isolation. The earlier agent measurements were not repeated with the new message. Nothing here measures a model that has not seen the checker's message at all.
